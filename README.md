@@ -41,6 +41,15 @@ npm run dev
 npm run build
 ```
 
+## Docker
+
+```bash
+docker build -t netops .
+docker run --rm -p 8080:80 netops
+```
+
+브라우저에서 `http://localhost:8080`으로 접속합니다.
+
 ## Stack
 
 - React

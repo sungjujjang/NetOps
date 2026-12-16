@@ -1,0 +1,10 @@
+.git
+.agents
+.aws
+.codex
+.env
+.env.*
+.npmrc
+node_modules
+dist
+*.log
