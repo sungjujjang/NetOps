@@ -20,13 +20,14 @@ import {
   Cable,
   CheckCircle2,
   ChevronLeft,
-  Circle,
+  ChevronRight,
   Cpu,
   Laptop,
   Monitor,
   Network,
   Play,
   RotateCcw,
+  Search,
   Router as RouterIcon,
   Server,
   Shield,
@@ -44,6 +45,7 @@ type Mission = {
   available: DeviceType[];
   description: string;
   goals: string[];
+  evidence?: string[];
   setup: () => { devices: Device[]; nodes: Node[]; edges: Edge[] };
   check: (ctx: Ctx) => string | null;
 };
@@ -173,6 +175,22 @@ function from(devices: Device[], edges: Edge[] = [], positions?: Record<string, 
 }
 
 
+function labPath(ctx: Ctx, source: string, target: string, excluded: string[] = []) {
+  const devices = ctx.devices.filter((device) =>
+    !excluded.includes(device.id) && (!isEnd(device.type) || device.id === source || device.id === target),
+  );
+  return reachable(devices, ctx.edges, source, target);
+}
+
+function checkLab(ctx: Ctx, required: string[]) {
+  if (ctx.budget > ctx.total) return '예산을 초과했습니다.';
+  const missing = required.find((id) => !byId(ctx.devices, id));
+  return missing ? `기존 장비를 보존하세요. ${missing} 장비가 없습니다.` : null;
+}
+
+function ipv4Number(ip: string) {
+  return ip.trim().split('.').reduce((value, octet) => value * 256 + Number(octet), 0);
+}
 
 const missions: Mission[] = [
   { id: 1, title: '첫 연결', category: '기초', level: '쉬움', budget: 800, available: ['pc','switch','server'],
@@ -519,6 +537,195 @@ const missions: Mission[] = [
       const ips=ctx.devices.filter((x)=>isEnd(x.type)).map(x=>x.ip); if(new Set(ips).size!==ips.length) return '중복 IP가 있습니다.';
       for(const c of clients){ if(!svs.some(s=>s.ip===c.dns)) return `${c.name}의 DNS를 서버망 서버 IP로 설정하세요.`; for(const sv of svs){ if(!reachable(ctx.devices,ctx.edges,c.id,sv.id)) return `${c.name} -> ${sv.name} 연결 실패.`; if(!pathIncludesType(ctx.devices,ctx.edges,c.id,sv.id,'firewall')) return '모든 서버 접근 경로에 방화벽이 있어야 합니다.'; if(!pathIncludesType(ctx.devices,ctx.edges,c.id,sv.id,'router')) return '라우터를 경유해야 합니다.'; } }
       return null; } },
+  {
+    id: 31, title: '주소 네 칸, 현장 두 곳', category: '서브넷', level: '어려움',
+    budget: 1400, available: ['pc', 'switch', 'router', 'server'],
+    description: '과학관 개관 직전, 전시실과 관제실에 10.44.0.0/24의 앞쪽만 배정됐습니다. 남은 주소는 다음 전시에 쓰기로 했으니, 두 팀의 수용 인원과 주소 예약표를 동시에 맞추세요.',
+    goals: [
+      '전시실은 50대, 관제실은 20대를 수용하는 각각의 최소 서브넷을 낮은 주소부터 빈틈없이 배정하세요.',
+      '각 서브넷의 첫 번째 사용 가능 주소를 게이트웨이로 예약하세요. PC와 서버에는 같은 서브넷 안의 다른 사용 가능 주소를 입력하세요.',
+      '기존 전시-PC와 관제-SRV는 라우터를 통해 연결하세요.',
+    ],
+    evidence: ['주소 배정 순서: 전시실 → 관제실. 전시실 대역은 10.44.0.0부터 시작합니다.', '수용 인원에는 게이트웨이 자리가 포함됩니다. 네트워크 주소와 브로드캐스트 주소는 호스트에 배정할 수 없습니다.'],
+    setup: () => from([
+      d('전시-PC', '전시-PC', 'pc', '10.44.0.10', '255.255.255.0'),
+      d('전시-SW', '전시-SW', 'switch'),
+      d('중앙-RTR', '중앙-RTR', 'router'),
+      d('관제-SW', '관제-SW', 'switch'),
+      d('관제-SRV', '관제-SRV', 'server', '10.44.0.63', '255.255.255.0'),
+    ], [
+      e('exhibit', '전시-PC', '전시-SW'), e('uplink', '전시-SW', '중앙-RTR'),
+      e('control', '관제-SW', '관제-SRV'),
+    ]),
+    check: (ctx) => {
+      const result = checkLab(ctx, ['전시-PC', '관제-SRV']);
+      if (result) return result;
+      const subnets = [
+        { id: '전시-PC', network: '10.44.0.0', size: 64, mask: '255.255.255.192', gateway: '10.44.0.1' },
+        { id: '관제-SRV', network: '10.44.0.64', size: 32, mask: '255.255.255.224', gateway: '10.44.0.65' },
+      ];
+      for (const subnet of subnets) {
+        const device = byId(ctx.devices, subnet.id)!;
+        if (device.mask.trim() !== subnet.mask) return `${device.name}의 서브넷 마스크가 수용 인원에 맞지 않습니다.`;
+        const start = ipv4Number(subnet.network);
+        const address = ipv4Number(device.ip);
+        if (!validIp(device.ip) || address < start + 2 || address > start + subnet.size - 2) {
+          return `${device.name}에 해당 서브넷의 사용 가능한 주소를 배정하세요.`;
+        }
+        if (device.gateway.trim() !== subnet.gateway) return `${device.name}의 게이트웨이 예약 주소를 확인하세요.`;
+      }
+      if (!labPath(ctx, '전시-PC', '관제-SRV')) return '전시실에서 관제실로 연결이 끊겨 있습니다.';
+      const routers = ctx.devices.filter((device) => device.type === 'router').map((device) => device.id);
+      return labPath(ctx, '전시-PC', '관제-SRV', routers) ? '라우터를 거치지 않는 경로가 남아 있습니다.' : null;
+    },
+  },
+  {
+    id: 32, title: '케이블 한 가닥이 끊긴다면', category: '장애 대비', level: '어려움',
+    budget: 1000, available: ['pc', 'switch', 'server'],
+    description: '제방의 수위 관측소는 새벽에도 데이터를 보내야 합니다. 현장 기록에 따르면 케이블 한 가닥에 장애가 난 적이 있습니다. 기존 장비로 이중 경로를 만들고 다음 단선에 대비하세요.',
+    goals: [
+      '관측-PC와 수집-SRV 사이 연결을 복구하세요.',
+      '어느 케이블 한 가닥을 제거해도 관측-PC에서 수집-SRV에 도달해야 합니다.',
+      '같은 두 장비 사이에는 케이블을 한 가닥만 연결하세요.',
+    ],
+    evidence: ['점검 대상은 케이블 단선입니다. 제출 시 연결을 하나씩 제외해 경로를 다시 검사합니다.'],
+    setup: () => from([
+      d('관측-PC', '관측-PC', 'pc', '10.32.0.10', '255.255.255.0'),
+      d('동쪽-SW', '동쪽-SW', 'switch'),
+      d('서쪽-SW', '서쪽-SW', 'switch'),
+      d('수집-SRV', '수집-SRV', 'server', '10.32.0.20', '255.255.255.0'),
+    ], [
+      e('sensor-east', '관측-PC', '동쪽-SW'), e('east-collector', '동쪽-SW', '수집-SRV'),
+    ], { '관측-PC': [50, 140], '동쪽-SW': [280, 50], '서쪽-SW': [280, 230], '수집-SRV': [510, 140] }),
+    check: (ctx) => {
+      const result = checkLab(ctx, ['관측-PC', '동쪽-SW', '서쪽-SW', '수집-SRV']);
+      if (result) return result;
+      const pairs = ctx.edges.map(({ source, target }) => JSON.stringify([source, target].sort()));
+      if (new Set(pairs).size !== pairs.length) return '같은 장비 쌍에 연결된 중복 케이블을 제거하세요.';
+      if (!labPath(ctx, '관측-PC', '수집-SRV')) return '관측-PC에서 수집-SRV로 연결이 끊겨 있습니다.';
+      const failed = ctx.edges.find((edge) => !labPath({
+        ...ctx, edges: ctx.edges.filter((other) => other.id !== edge.id),
+      }, '관측-PC', '수집-SRV'));
+      return failed ? `${failed.source} ↔ ${failed.target} 케이블이 끊기면 관측 데이터가 도착하지 않습니다.` : null;
+    },
+  },
+  {
+    id: 33, title: '주소로는 열리는 도서관', category: 'DNS 복구', level: '어려움',
+    budget: 2200, available: ['pc', 'laptop', 'switch', 'router', 'server'],
+    description: '디지털 도서관의 DNS 서버를 이전했습니다. 안내 데스크에서는 검색 서버에 IP로 접속할 수 있지만 이름으로는 열리지 않습니다. 열람실에서도 검색이 되도록 이전을 마무리하세요.',
+    goals: [
+      '안내-PC와 열람-PC는 기존 IP와 /24 마스크를 유지하고 각각 자기 대역의 .1을 게이트웨이로 사용하세요.',
+      'DNS-SRV는 승인 주소 10.33.30.53/24와 게이트웨이 10.33.30.1을 사용하세요. 두 PC의 DNS 설정을 이 주소로 변경하세요.',
+      '검색-SRV의 설정은 유지하세요. 두 PC에서 두 서버로 가는 경로가 있어야 하고, 모든 경로가 라우터를 지나야 합니다.',
+    ],
+    evidence: ['이전 전 DNS: 10.33.30.9. 승인된 새 주소: 10.33.30.53.', '안내-PC의 주소는 10.33.10.10, 열람-PC의 주소는 10.33.20.10입니다.'],
+    setup: () => from([
+      d('안내-PC', '안내-PC', 'pc', '10.33.10.10', '255.255.255.0', '10.33.10.1', '10.33.30.9'),
+      d('열람-PC', '열람-PC', 'laptop', '10.33.20.10', '255.255.255.0', '10.33.20.254', '10.33.30.9'),
+      d('도서관-RTR', '도서관-RTR', 'router'),
+      d('서버실-SW', '서버실-SW', 'switch'),
+      d('검색-SRV', '검색-SRV', 'server', '10.33.30.20', '255.255.255.0', '10.33.30.1'),
+      d('DNS-SRV', 'DNS-SRV', 'server', '10.33.30.9', '255.255.255.0', '10.33.30.1'),
+    ], [
+      e('desk-router', '안내-PC', '도서관-RTR'), e('router-room', '도서관-RTR', '서버실-SW'),
+      e('room-search', '서버실-SW', '검색-SRV'),
+    ], { '안내-PC': [45, 50], '열람-PC': [45, 220], '도서관-RTR': [235, 120], '서버실-SW': [425, 120], '검색-SRV': [615, 50], 'DNS-SRV': [615, 220] }),
+    check: (ctx) => {
+      const result = checkLab(ctx, ['안내-PC', '열람-PC', 'DNS-SRV', '검색-SRV']);
+      if (result) return result;
+      const dns = byId(ctx.devices, 'DNS-SRV')!;
+      const search = byId(ctx.devices, '검색-SRV')!;
+      if (dns.ip !== '10.33.30.53' || dns.mask !== '255.255.255.0' || dns.gateway !== '10.33.30.1') return 'DNS-SRV의 이전 승인 설정을 확인하세요.';
+      if (search.ip !== '10.33.30.20' || search.mask !== '255.255.255.0' || search.gateway !== '10.33.30.1') return '검색-SRV의 기존 주소 설정을 복원하세요.';
+      const routers = ctx.devices.filter((device) => device.type === 'router').map((device) => device.id);
+      for (const [id, subnet] of [['안내-PC', '10.33.10'], ['열람-PC', '10.33.20']]) {
+        const client = byId(ctx.devices, id)!;
+        if (client.ip !== `${subnet}.10` || client.mask !== '255.255.255.0' || client.gateway !== `${subnet}.1`) {
+          return `${id}의 주소, 마스크, 게이트웨이를 확인하세요.`;
+        }
+        if (client.dns !== dns.ip) return `${id}의 DNS가 이전 주소를 가리키거나 비어 있습니다.`;
+        for (const server of [dns, search]) {
+          if (!labPath(ctx, id, server.id)) return `${id}에서 ${server.name}까지 케이블 경로가 없습니다.`;
+          if (labPath(ctx, id, server.id, routers)) return `${id}에서 ${server.name}까지 라우터 우회 경로가 있습니다.`;
+        }
+      }
+      return null;
+    },
+  },
+  {
+    id: 34, title: 'Mirai 의심 경보: 야간 관제', category: '사고 대응', level: '어려움',
+    budget: 2200, available: ['pc', 'switch', 'firewall', 'server'],
+    description: '가상의 DDoS 대응 훈련입니다. 카메라와 녹화 장비가 감염 의심 대상으로 분류됐습니다. 장비를 보존해 격리망에서 조사하고, 방문 안내와 정상 센서 수집은 계속 운영하세요.',
+    goals: [
+      'CAM-07과 NVR-02를 제거하지 말고 조사-SRV와 같은 격리망으로 옮기세요.',
+      '조사-SRV에서 방문-PC, 정상센서-PC, 안내-SRV로 연결되는 물리 경로가 없어야 합니다.',
+      '방문-PC와 정상센서-PC는 모두 안내-SRV에 연결하되 운영 방화벽 FW-운영을 반드시 지나야 합니다.',
+    ],
+    evidence: ['격리 대상: CAM-07, NVR-02. 정상으로 확인된 장비: 정상센서-PC.', '격리망에 운영망으로 통하는 연결이 하나라도 남으면 훈련 실패입니다.'],
+    setup: () => from([
+      d('방문-PC', '방문-PC', 'pc'), d('정상센서-PC', '정상센서-PC', 'pc'),
+      d('CAM-07', 'CAM-07', 'pc'), d('NVR-02', 'NVR-02', 'pc'),
+      d('운영-SW', '운영-SW', 'switch'), d('격리-SW', '격리-SW', 'switch'),
+      d('FW-운영', 'FW-운영', 'firewall'), d('안내-SRV', '안내-SRV', 'server'),
+      d('조사-SRV', '조사-SRV', 'server'),
+    ], [
+      e('visitor', '방문-PC', '운영-SW'), e('sensor', '정상센서-PC', '운영-SW'),
+      e('camera', 'CAM-07', '운영-SW'), e('recorder', 'NVR-02', '운영-SW'),
+      e('operations', '운영-SW', 'FW-운영'), e('portal', 'FW-운영', '안내-SRV'),
+      e('forensics', '격리-SW', '조사-SRV'),
+    ], { '방문-PC': [30, 25], '정상센서-PC': [30, 125], 'CAM-07': [30, 225], 'NVR-02': [30, 325], '운영-SW': [255, 75], '격리-SW': [255, 275], 'FW-운영': [465, 75], '안내-SRV': [680, 75], '조사-SRV': [465, 275] }),
+    check: (ctx) => {
+      const quarantine = ['CAM-07', 'NVR-02'];
+      const clients = ['방문-PC', '정상센서-PC'];
+      const production = [...clients, '안내-SRV', 'FW-운영'];
+      const result = checkLab(ctx, [...quarantine, ...production, '조사-SRV']);
+      if (result) return result;
+      for (const id of quarantine) {
+        if (!labPath(ctx, id, '조사-SRV')) return `${id}를 격리망에서 조사할 수 없습니다.`;
+      }
+      for (const isolated of [...quarantine, '조사-SRV']) {
+        for (const online of production) {
+          if (reachable(ctx.devices, ctx.edges, isolated, online)) return `${isolated} ↔ ${online} 사이 격리망 연결이 남아 있습니다.`;
+        }
+      }
+      for (const client of clients) {
+        if (!labPath(ctx, client, '안내-SRV')) return `${client}에서 안내 서비스에 접속할 수 없습니다.`;
+        if (labPath(ctx, client, '안내-SRV', ['FW-운영'])) return `${client}의 운영 방화벽 우회 경로를 제거하세요.`;
+      }
+      return null;
+    },
+  },
+  {
+    id: 35, title: '방화벽을 지워도 열리는 문', category: '경계 감사', level: '어려움',
+    budget: 2200, available: ['pc', 'switch', 'router', 'firewall', 'server'],
+    description: '박물관 개관 전 감사에서 임시 점검 케이블이 남은 사실을 발견했습니다. 공개 안내는 그대로 유지하면서, 공개 구역에서 보존 서버로 향하는 모든 경로에 두 검문 지점을 복원하세요.',
+    goals: [
+      '공개-PC에서 안내-SRV와 보존-SRV에 모두 도달할 수 있어야 합니다.',
+      'FW-입구를 제외하면 공개-PC에서 두 서버 모두에 도달할 수 없어야 합니다.',
+      'FW-보존을 제외하면 공개-PC에서 안내-SRV에는 도달하고 보존-SRV에는 도달할 수 없어야 합니다.',
+    ],
+    evidence: ['감사 방식: 제출 토폴로지에서 각 방화벽을 하나씩 제외한 뒤 연결을 확인합니다.', '공지: 공개 안내 서버는 보존 구역의 점검과 관계없이 가동되어야 합니다.'],
+    setup: () => from([
+      d('공개-PC', '공개-PC', 'pc'), d('FW-입구', 'FW-입구', 'firewall'),
+      d('공개-SW', '공개-SW', 'switch'), d('FW-보존', 'FW-보존', 'firewall'),
+      d('보존-SRV', '보존-SRV', 'server'), d('안내-SRV', '안내-SRV', 'server'),
+    ], [
+      e('entry', '공개-PC', 'FW-입구'), e('entry-lobby', 'FW-입구', '공개-SW'),
+      e('lobby-archive', '공개-SW', 'FW-보존'), e('archive', 'FW-보존', '보존-SRV'),
+      e('guide', '공개-SW', '안내-SRV'), e('temporary', '공개-PC', '공개-SW'),
+      e('inspection', '공개-SW', '보존-SRV'),
+    ], { '공개-PC': [30, 160], 'FW-입구': [220, 160], '공개-SW': [410, 160], 'FW-보존': [600, 70], '보존-SRV': [790, 70], '안내-SRV': [600, 260] }),
+    check: (ctx) => {
+      const result = checkLab(ctx, ['공개-PC', '안내-SRV', '보존-SRV', 'FW-입구', 'FW-보존']);
+      if (result) return result;
+      for (const server of ['안내-SRV', '보존-SRV']) {
+        if (!labPath(ctx, '공개-PC', server)) return `공개-PC에서 ${server}에 연결할 수 없습니다.`;
+        if (labPath(ctx, '공개-PC', server, ['FW-입구'])) return `${server}로 이어지는 입구 방화벽 우회 경로가 있습니다.`;
+      }
+      if (labPath(ctx, '공개-PC', '보존-SRV', ['FW-보존'])) return '보존 구역에 방화벽을 우회하는 경로가 있습니다.';
+      return labPath(ctx, '공개-PC', '안내-SRV', ['FW-보존']) ? null : '보존 방화벽이 없어도 안내 서버는 운영되어야 합니다.';
+    },
+  },
 ];
 
 function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }) {
@@ -538,9 +745,23 @@ function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }
   );
 }
 const nodeTypes = { device: DeviceNode };
+const PAGE_SIZE = 10;
+const filters = [
+  { value: 'all', label: '전체 문제' },
+  { value: 'todo', label: '미해결' },
+  { value: 'done', label: '해결' },
+] as const;
+
+function readMissionRoute() {
+  const match = window.location.hash.match(/^#problem-(\d+)$/);
+  const id = match ? Number(match[1]) : null;
+  return missions.some((mission) => mission.id === id) ? id : null;
+}
 
 export default function App() {
+  const [openId, setOpenId] = useState(readMissionRoute);
   const [missionId, setMissionId] = useState(() => {
+    if (openId !== null) return openId;
     const saved = Number(localStorage.getItem('netops-mission') || 1);
     return missions.some((m) => m.id === saved) ? saved : 1;
   });
@@ -550,12 +771,13 @@ export default function App() {
   const [edges, setEdges, onEdgesChange] = useEdgesState(setup.edges);
   const [devices, setDevices] = useState<Device[]>(setup.devices);
   const [selected, setSelected] = useState('');
-  const [logs, setLogs] = useState<string[]>([`${now()}  실습실 준비 완료.`, `${now()}  왼쪽 목록에서 미션을 선택하세요.`]);
+  const [logs, setLogs] = useState<string[]>([`${now()}  실습실 준비 완료.`, `${now()}  문제 목록에서 미션을 선택하세요.`]);
   const [running, setRunning] = useState(false);
   const [notice, setNotice] = useState('');
   const [completed, setCompleted] = useState<number[]>(() => readCompleted());
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'todo' | 'done'>('all');
+  const [page, setPage] = useState(1);
   const flowRef = useRef<ReactFlowInstance | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const pendingPos = useRef<{ x: number; y: number } | null>(null);
@@ -570,6 +792,7 @@ export default function App() {
 
   const loadMission = (id: number) => {
     clearRunTimers();
+    pendingPos.current = null;
     const m = missions.find((x) => x.id === id) ?? missions[0];
     const s = m.setup();
     setMissionId(m.id);
@@ -583,7 +806,22 @@ export default function App() {
     setLogs([`${now()}  ${m.id}번 "${m.title}" 미션을 불러왔습니다.`, `${now()}  제시문을 읽고 네트워크를 구성하세요.`]);
   };
 
-  useEffect(() => { loadMission(missionId); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => {
+    const onRouteChange = () => {
+      setOpenId(readMissionRoute());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('hashchange', onRouteChange);
+    return () => window.removeEventListener('hashchange', onRouteChange);
+  }, []);
+
+  useEffect(() => {
+    loadMission(missionId);
+  }, []);
+
+  useEffect(() => {
+    if (openId !== null && openId !== missionId) loadMission(openId);
+  }, [openId, missionId]);
 
   const syncNodeDevice = (id: string, patch: Partial<Device>) => {
     setNodes((ns) => ns.map((node) => {
@@ -690,7 +928,7 @@ export default function App() {
   useEffect(() => {
     const el = document.querySelector('.console-lines');
     if (el) el.scrollTop = el.scrollHeight;
-  }, [logs]);
+  }, [logs, openId]);
 
   useEffect(() => {
     if (!nodes.some((n) => n.id === selected)) setSelected(nodes[0]?.id ?? '');
@@ -706,55 +944,92 @@ export default function App() {
 
   const solvedCount = missions.filter((m) => completed.includes(m.id)).length;
 
+  const pageCount = Math.max(1, Math.ceil(visibleMissions.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const offset = (currentPage - 1) * PAGE_SIZE;
+  const pageMissions = visibleMissions.slice(offset, offset + PAGE_SIZE);
+  const nextMission = missions[missions.findIndex((m) => m.id === missionId) + 1];
+
   return (
-    <main className="app-shell">
+    <div className="app-shell">
       <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark"><Network size={18} /></div>
-          <div><b>NETOPS</b><span>네트워크 실습 문제집</span></div>
+        <div className="container masthead">
+          <a className="brand" href="#problems">
+            <span className="brand-mark"><Network size={22} aria-hidden="true" /></span>
+            <b>NetOps</b>
+          </a>
+          <nav className="top-links" aria-label="주 메뉴">
+            <a href="#problems" aria-current={openId === null ? 'page' : undefined}>문제 목록</a>
+          </nav>
+          <div className="top-user"><CheckCircle2 size={16} aria-hidden="true" /> 해결 <strong>{solvedCount}</strong><span>/ {missions.length}</span></div>
         </div>
-        <div className="top-links">
-          <span className="active">문제</span>
-          <span>채점 현황</span>
-          <span>내 제출</span>
-        </div>
-        <div className="top-user">해결 {solvedCount} / {missions.length}</div>
       </header>
 
-      <section className="workspace">
-        <aside className="left-panel">
-          <div className="panel-block">
-            <div className="panel-heading"><span>문제 목록</span><small>미션 {missions.length}개</small></div>
-            <div className="filters">
-              <button className={filter === 'all' ? 'active' : ''} onClick={() => setFilter('all')}>전체</button>
-              <button className={filter === 'todo' ? 'active' : ''} onClick={() => setFilter('todo')}>안 푼 문제</button>
-              <button className={filter === 'done' ? 'active' : ''} onClick={() => setFilter('done')}>푼 문제</button>
-            </div>
-            <input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="문제 번호, 제목 검색" />
-          </div>
-          <div className="problem-list">
-            <div className="problem-head"><span>상태</span><span>#</span><span>제목</span><span>분류</span></div>
-            {visibleMissions.map((m) => {
-              const done = completed.includes(m.id);
-              return (
-                <button key={m.id} className={`problem-row ${m.id === missionId ? 'selected' : ''}`} onClick={() => loadMission(m.id)}>
-                  <span className={`state ${done ? 'done' : ''}`}>{done ? <CheckCircle2 size={15} /> : <Circle size={15} />}</span>
-                  <span className="num">{m.id}</span>
-                  <span className="title">{m.title}</span>
-                  <span className="cat">{m.category}</span>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
+      <div className="location-bar">
+        <nav className="container location" aria-label="현재 위치">
+          <a href="#problems">문제집</a>
+          <ChevronRight size={13} aria-hidden="true" />
+          {openId === null ? <span aria-current="page">문제 목록</span> : <>
+            <a href="#problems">문제 목록</a>
+            <ChevronRight size={13} aria-hidden="true" />
+            <span aria-current="page">{openId}번 문제</span>
+          </>}
+        </nav>
+      </div>
 
-        <section className="canvas-wrap">
-          <div className="problem-doc">
+      {openId === null ? (
+        <main className="container directory">
+          <div className="directory-heading">
+            <h1>네트워크 실습 문제집</h1>
+            <p>장비를 배치하고 연결해 네트워크 구성 문제를 풀어보세요.</p>
+          </div>
+          <div className="list-toolbar">
+            <div className="filters" role="group" aria-label="해결 상태">
+              {filters.map(({ value, label }) => (
+                <button key={value} aria-pressed={filter === value} onClick={() => { setFilter(value); setPage(1); }}>{label}</button>
+              ))}
+            </div>
+            <label className="search-box">
+              <Search size={16} aria-hidden="true" />
+              <input type="search" aria-label="문제 검색" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="번호, 제목, 분류 검색" />
+            </label>
+          </div>
+          <div className="table-wrap">
+            <table className="problem-table" aria-label="네트워크 실습 문제 목록">
+              <thead><tr><th scope="col">번호</th><th scope="col">제목</th><th scope="col">분류</th><th scope="col">난이도</th><th scope="col">상태</th></tr></thead>
+              <tbody>
+                {pageMissions.map((m) => {
+                  const done = completed.includes(m.id);
+                  return (
+                    <tr key={m.id}>
+                      <td>{m.id}</td>
+                      <th scope="row"><a href={`#problem-${m.id}`}>{m.title}</a></th>
+                      <td>{m.category}</td>
+                      <td><span className={`level level-${m.level}`}>{m.level}</span></td>
+                      <td>{done ? <span className="solved"><CheckCircle2 size={14} aria-hidden="true" /> 해결</span> : <span className="unsolved">미해결</span>}</td>
+                    </tr>
+                  );
+                })}
+                {pageMissions.length === 0 && <tr><td colSpan={5} className="empty-list">{query.trim() ? '검색 결과가 없습니다.' : '이 상태에 해당하는 문제가 없습니다.'}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="list-footer">
+            <span role="status">총 {visibleMissions.length}문제</span>
+            {pageCount > 1 && <nav className="pagination" aria-label="문제 목록 페이지">
+              <button aria-label="이전 페이지" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={16} /></button>
+              {Array.from({ length: pageCount }, (_, index) => index + 1).map((number) => (
+                <button key={number} aria-label={`${number}페이지`} aria-current={currentPage === number ? 'page' : undefined} onClick={() => setPage(number)}>{number}</button>
+              ))}
+              <button aria-label="다음 페이지" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}><ChevronRight size={16} /></button>
+            </nav>}
+          </div>
+        </main>
+      ) : (
+        <main className="container practice">
+          <section className="problem-doc">
             <div className="doc-title-row">
-              <div>
-                <div className="doc-id">{mission.id}번</div>
-                <h1>{mission.title}</h1>
-              </div>
+              <h1><span className="doc-id">{mission.id}번</span> {mission.title}</h1>
               <div className="doc-meta">
                 <span>난이도 {mission.level}</span>
                 <span>예산 ${mission.budget}</span>
@@ -763,127 +1038,133 @@ export default function App() {
             </div>
             <div className="doc-cols">
               <div className="doc-block">
-                <h3>문제</h3>
+                <h2>문제</h2>
                 <p>{mission.description}</p>
               </div>
               <div className="doc-block">
-                <h3>조건</h3>
+                <h2>조건</h2>
                 <ul>{mission.goals.map((g) => <li key={g}>{g}</li>)}</ul>
               </div>
               <div className="doc-block">
-                <h3>사용 가능 장비</h3>
+                <h2>사용 가능 장비</h2>
                 <div className="chips">{mission.available.map((a) => <span key={a} className="chip">{catalog.find((c) => c.type === a)?.label}</span>)}</div>
               </div>
             </div>
-          </div>
+            {mission.evidence && (
+              <details className="mission-evidence">
+                <summary>현장 기록</summary>
+                <ul>{mission.evidence.map((item) => <li key={item}>{item}</li>)}</ul>
+              </details>
+            )}
+          </section>
 
-          <div className="canvas-toolbar">
-            <div>
-              <span className="eyebrow">작업 공간</span>
-              <strong>네트워크 구성</strong>
-            </div>
-            <div className="canvas-tools">
-              <span><Cable size={15} /> 연결 {edges.length}</span>
-              <span><Cpu size={15} /> 장비 {devices.length}</span>
-              <span className={budget > mission.budget ? 'over' : ''}>예산 ${budget} / ${mission.budget}</span>
-              <button onClick={reset}><RotateCcw size={14} /> 초기화</button>
-            </div>
-          </div>
-
-          <div className="canvas-body">
-            <div className="palette-bar">
-              {catalog.filter((x) => mission.available.includes(x.type)).map((x) => {
-                const Icon = x.icon;
-                return (
-                  <button key={x.type} className="palette-item" draggable onDragStart={(e) => e.dataTransfer.setData('type', x.type)} onClick={() => onPaletteClick(x.type)}>
-                    <span className={`palette-icon ${x.tint}`}><Icon size={16} /></span>
-                    <span className="palette-copy"><b>{x.label}</b><small>${x.price}</small></span>
-                  </button>
-                );
-              })}
-              <div className="palette-help">장비를 클릭하거나 캔버스로 드래그하세요. 노드를 드래그해 위치를 옮기고, 포트를 연결하세요.</div>
-            </div>
-            <div className="flow-area" ref={canvasRef} onDrop={onDrop} onDragOver={(e) => e.preventDefault()}>
-              <ReactFlow
-                nodes={nodes}
-                edges={edges}
-                onNodesChange={onNodesChange}
-                onEdgesChange={onEdgesChange}
-                onConnect={onConnect}
-                onNodeClick={(_, n) => setSelected(n.id)}
-                onPaneClick={onPaneClick}
-                onNodesDelete={(ns) => {
-                  const ids = new Set(ns.map((n) => n.id));
-                  setDevices((ds) => ds.filter((d) => !ids.has(d.id)));
-                  setEdges((es) => es.filter((ed) => !ids.has(ed.source) && !ids.has(ed.target)));
-                }}
-                onInit={(instance) => { flowRef.current = instance; }}
-                nodeTypes={nodeTypes}
-                fitView
-                deleteKeyCode={['Backspace', 'Delete']}
-                proOptions={{ hideAttribution: true }}
-              >
-                <Background color="#cfd8df" gap={24} size={1} />
-                <Controls />
-              </ReactFlow>
-            </div>
-          </div>
-        </section>
-
-        <aside className="right-panel">
-          <div className="panel-heading"><span>장비 설정</span><small>{selectedDevice ? selectedDevice.name : '선택 안 됨'}</small></div>
-          {selectedDevice ? (
-            <div className="inspector">
-              <div className="inspector-device">
-                <div className={`node-icon ${selectedMeta?.tint ?? 'cyan'}`}>{selectedMeta ? <selectedMeta.icon size={18} /> : <Cpu size={18} />}</div>
-                <div><b>{selectedDevice.name}</b><small>{selectedMeta?.label}</small></div>
+          <div className="workspace">
+            <section className="editor">
+              <div className="canvas-toolbar">
+                <h2>네트워크 구성</h2>
+                <div className="canvas-tools">
+                  <span><Cable size={15} /> 연결 {edges.length}</span>
+                  <span><Cpu size={15} /> 장비 {devices.length}</span>
+                  <span className={budget > mission.budget ? 'over' : ''}>예산 ${budget} / ${mission.budget}</span>
+                  <button onClick={reset}><RotateCcw size={14} /> 초기화</button>
+                </div>
               </div>
-              {isEnd(selectedDevice.type) ? (
-                <>
-                  <label>IP 주소<input value={selectedDevice.ip} onChange={(e) => updateDevice('ip', e.target.value)} placeholder="예: 192.168.1.10" /></label>
-                  <label>서브넷 마스크<input value={selectedDevice.mask} onChange={(e) => updateDevice('mask', e.target.value)} placeholder="255.255.255.0" /></label>
-                  <label>기본 게이트웨이<input value={selectedDevice.gateway} onChange={(e) => updateDevice('gateway', e.target.value)} placeholder="예: 192.168.1.1" /></label>
-                  <label>DNS 서버<input value={selectedDevice.dns} onChange={(e) => updateDevice('dns', e.target.value)} placeholder="예: 10.0.0.53" /></label>
-                </>
+
+              <div className="canvas-body">
+                <div className="palette-bar">
+                  {catalog.filter((x) => mission.available.includes(x.type)).map((x) => {
+                    const Icon = x.icon;
+                    return (
+                      <button key={x.type} className="palette-item" draggable onDragStart={(e) => e.dataTransfer.setData('type', x.type)} onClick={() => onPaletteClick(x.type)}>
+                        <span className={`palette-icon ${x.tint}`}><Icon size={16} /></span>
+                        <span className="palette-copy"><b>{x.label}</b><small>${x.price}</small></span>
+                      </button>
+                    );
+                  })}
+                  <div className="palette-help">장비를 클릭하거나 캔버스로 드래그하세요. 노드를 드래그해 위치를 옮기고, 포트를 연결하세요.</div>
+                </div>
+                <div className="flow-area" ref={canvasRef} onDrop={onDrop} onDragOver={(e) => e.preventDefault()}>
+                  <ReactFlow
+                    key={missionId}
+                    nodes={nodes}
+                    edges={edges}
+                    onNodesChange={onNodesChange}
+                    onEdgesChange={onEdgesChange}
+                    onConnect={onConnect}
+                    onNodeClick={(_, n) => setSelected(n.id)}
+                    onPaneClick={onPaneClick}
+                    onNodesDelete={(ns) => {
+                      const ids = new Set(ns.map((n) => n.id));
+                      setDevices((ds) => ds.filter((d) => !ids.has(d.id)));
+                      setEdges((es) => es.filter((ed) => !ids.has(ed.source) && !ids.has(ed.target)));
+                    }}
+                    onInit={(instance) => { flowRef.current = instance; }}
+                    nodeTypes={nodeTypes}
+                    fitView
+                    deleteKeyCode={['Backspace', 'Delete']}
+                    proOptions={{ hideAttribution: true }}
+                  >
+                    <Background color="#cfd8df" gap={24} size={1} />
+                    <Controls />
+                  </ReactFlow>
+                </div>
+              </div>
+            </section>
+
+            <aside className="right-panel">
+              <div className="panel-heading"><span>장비 설정</span><small>{selectedDevice ? selectedDevice.name : '선택 안 됨'}</small></div>
+              {selectedDevice ? (
+                <div className="inspector">
+                  <div className="inspector-device">
+                    <div className={`node-icon ${selectedMeta?.tint ?? 'cyan'}`}>{selectedMeta ? <selectedMeta.icon size={18} /> : <Cpu size={18} />}</div>
+                    <div><b>{selectedDevice.name}</b><small>{selectedMeta?.label}</small></div>
+                  </div>
+                  {isEnd(selectedDevice.type) ? (
+                    <>
+                      <label>IP 주소<input value={selectedDevice.ip} onChange={(e) => updateDevice('ip', e.target.value)} placeholder="예: 192.168.1.10" /></label>
+                      <label>서브넷 마스크<input value={selectedDevice.mask} onChange={(e) => updateDevice('mask', e.target.value)} placeholder="255.255.255.0" /></label>
+                      <label>기본 게이트웨이<input value={selectedDevice.gateway} onChange={(e) => updateDevice('gateway', e.target.value)} placeholder="예: 192.168.1.1" /></label>
+                      <label>DNS 서버<input value={selectedDevice.dns} onChange={(e) => updateDevice('dns', e.target.value)} placeholder="예: 10.0.0.53" /></label>
+                    </>
+                  ) : (
+                    <p className="inspector-note">{labelOf(selectedDevice.type)}은(는) 네트워크 연결 장비입니다. 이 실습에서는 IP를 직접 설정하지 않습니다.</p>
+                  )}
+                  <div className="inspector-actions">
+                    <button className="delete-button" onClick={deleteSelected}>장비 삭제</button>
+                  </div>
+                </div>
               ) : (
-                <p className="inspector-note">{labelOf(selectedDevice.type)}은(는) 네트워크 연결 장비입니다. 이 실습에서는 IP를 직접 설정하지 않습니다.</p>
+                <div className="empty-inspector">캔버스에서 장비를 선택하면 설정을 편집할 수 있습니다.</div>
               )}
-              <div className="inspector-actions">
-                <button className="delete-button" onClick={deleteSelected}>장비 삭제</button>
+
+              <div className="submit-box">
+                <div className="panel-heading"><span>제출</span><small>시뮬레이션 채점</small></div>
+                <p className="submit-copy">구성이 끝나면 제출하세요. 서버는 연결, 주소, 예산 조건을 검사합니다.</p>
+                <div className="submit-actions">
+                  <button className="simulate" onClick={simulate} disabled={running}><Play size={15} fill="currentColor" />{running ? '채점 중...' : '제출 / 채점'}</button>
+                  {nextMission && <a className="secondary" href={`#problem-${nextMission.id}`}>다음 문제 <ChevronRight size={14} /></a>}
+                </div>
+                {notice && <div className={`result ${notice.startsWith('정답') ? 'good' : 'bad'}`}>{notice.startsWith('정답') ? <CheckCircle2 size={15} /> : <XCircle size={15} />}<span>{notice}</span></div>}
               </div>
-            </div>
-          ) : (
-            <div className="empty-inspector">캔버스에서 장비를 선택하면 설정을 편집할 수 있습니다.</div>
-          )}
-
-          <div className="submit-box">
-            <div className="panel-heading"><span>제출</span><small>시뮬레이션 채점</small></div>
-            <p className="submit-copy">구성이 끝나면 제출하세요. 서버는 연결, 주소, 예산 조건을 검사합니다.</p>
-            <div className="submit-actions">
-              <button className="simulate" onClick={simulate} disabled={running}><Play size={15} fill="currentColor" />{running ? '채점 중...' : '제출 / 채점'}</button>
-              <button className="secondary" onClick={() => {
-                const idx = missions.findIndex((m) => m.id === missionId);
-                if (idx < missions.length - 1) loadMission(missions[idx + 1].id);
-              }}><span>다음 문제</span><ChevronLeft size={14} style={{ transform: 'rotate(180deg)' }} /></button>
-            </div>
-            {notice && <div className={`result ${notice.startsWith('정답') ? 'good' : 'bad'}`}>{notice.startsWith('정답') ? <CheckCircle2 size={15} /> : <XCircle size={15} />}<span>{notice}</span></div>}
+            </aside>
           </div>
-        </aside>
-      </section>
 
-      <section className="bottom-console">
-        <div className="console-head">
-          <div><b>채점 로그</b><span>제출 결과와 오류 이유가 여기에 표시됩니다.</span></div>
-          <button onClick={() => setLogs([`${now()}  로그를 지웠습니다.`])}>지우기</button>
-        </div>
-        <div className="console-lines">
-          {logs.map((l, i) => {
-            const time = l.slice(0, 8);
-            const rest = l.slice(10);
-            return <div key={`${i}-${l.slice(0, 24)}`} className={l.includes('정답') ? 'success' : l.includes('오답') || l.includes('이유:') ? 'error' : ''}><span>{time}</span>{rest}</div>;
-          })}
-        </div>
-      </section>
-    </main>
+          <section className="bottom-console">
+            <div className="console-head">
+              <h2>채점 로그</h2>
+              <button onClick={() => setLogs([`${now()}  로그를 지웠습니다.`])}>지우기</button>
+            </div>
+            <div className="console-lines" role="log" aria-label="채점 로그">
+              {logs.map((l, i) => {
+                const time = l.slice(0, 8);
+                const rest = l.slice(10);
+                return <div key={`${i}-${l.slice(0, 24)}`} className={l.includes('정답') ? 'success' : l.includes('오답') || l.includes('이유:') ? 'error' : ''}><span>{time}</span>{rest}</div>;
+              })}
+            </div>
+          </section>
+        </main>
+      )}
+      <footer className="site-footer"><div className="container">NetOps <span>네트워크 실습실</span></div></footer>
+    </div>
   );
 }
