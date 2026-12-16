@@ -16,6 +16,11 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { advancedChallenges, checkSettings, type NetworkDeviceType, type Setting } from './advancedChallenges';
+import { devopsChallenges } from './devopsChallenges';
+import { ExercisePanel } from './ExercisePanel';
+import { checkExercise, exerciseLabels, type Exercise, type ExerciseAnswer } from './exercises';
+import { practicalChallenges } from './practicalChallenges';
 import { TIME_ATTACK_SIZE, formatRecord, formatTime, readTimeAttack, saveTimeAttack, solveTimeAttackProblem, startTimeAttack, type TimeAttack } from './timeAttack';
 import { awsChallenges, awsPlacements, type AwsDeviceType, type AwsLinks, type AwsPlacement, type AwsRole } from './awsChallenges';
 import {
@@ -44,7 +49,7 @@ import {
   XCircle,
 } from 'lucide-react';
 
-type DeviceType = 'pc' | 'laptop' | 'switch' | 'hub' | 'router' | 'firewall' | 'server' | AwsDeviceType;
+type DeviceType = NetworkDeviceType | AwsDeviceType;
 type Device = { id: string; name: string; type: DeviceType; ip: string; mask: string; gateway: string; dns: string; price: number; status: 'online' | 'offline'; placement?: AwsPlacement };
 type Mission = {
   id: number;
@@ -57,6 +62,9 @@ type Mission = {
   goals: string[];
   evidence?: string[];
   aws?: true;
+  settings?: Setting[];
+  exercise?: Exercise;
+  canvas?: boolean;
   setup: () => { devices: Device[]; nodes: Node[]; edges: Edge[] };
   check: (ctx: Ctx) => string | null;
 };
@@ -234,20 +242,31 @@ function ipv4Number(ip: string) {
   return ip.trim().split('.').reduce((value, octet) => value * 256 + Number(octet), 0);
 }
 
-function checkAwsTopology(ctx: Ctx, roles: Record<string, AwsRole>, links: AwsLinks) {
+function checkTopology(
+  ctx: Ctx,
+  roles: Record<string, { type: DeviceType; placement?: AwsRole['placement']; id?: string }>,
+  links: AwsLinks,
+  directed = true,
+) {
   const nodes = new Map<string, Device>();
   const used = new Set<string>();
   for (const [label, role] of Object.entries(roles)) {
     const device = ctx.devices.find((candidate) =>
-      !used.has(candidate.id) && candidate.type === role.type && (!role.placement || candidate.placement === role.placement),
+      !used.has(candidate.id) && candidate.type === role.type &&
+      (!role.placement || candidate.placement === role.placement) && (!role.id || candidate.id === role.id),
     );
     if (!device) return `${label} 배치를 확인하세요.`;
     nodes.set(label, device);
     used.add(device.id);
   }
-  if (used.size !== ctx.devices.length) return '요구사항에 없는 서비스가 배치되어 있습니다.';
+  if (used.size !== ctx.devices.length) return '요구사항에 없는 노드가 배치되어 있습니다.';
   for (const [source, target] of links) {
-    if (!ctx.edges.some((edge) => edge.source === nodes.get(source)?.id && edge.target === nodes.get(target)?.id)) {
+    const fromId = nodes.get(source)!.id;
+    const toId = nodes.get(target)!.id;
+    const connected = directed
+      ? ctx.edges.some((edge) => edge.source === fromId && edge.target === toId)
+      : hasLink(ctx.edges, fromId, toId);
+    if (!connected) {
       return `${source}에서 ${target}(으)로 이어지는 연결을 확인하세요.`;
     }
   }
@@ -802,7 +821,7 @@ const missions: Mission[] = [
     ],
     evidence: ['이 문제의 ALB는 두 AZ의 퍼블릭 서브넷에 이미 활성화된 것으로 가정합니다. 화살표는 웹 요청 방향입니다.'],
     setup: () => from([d('visitor', '외부 사용자', 'aws-client')]),
-    check: (ctx) => checkAwsTopology(ctx, {
+    check: (ctx) => checkTopology(ctx, {
       '외부 사용자': { type: 'aws-client' },
       'Application Load Balancer': { type: 'aws-alb' },
       'AZ A 프라이빗 EC2': { type: 'aws-ec2', placement: 'private-a' },
@@ -820,7 +839,7 @@ const missions: Mission[] = [
     ],
     evidence: ['화살표는 서비스 의존성을 나타냅니다. EC2에서 라우팅 테이블로 향하는 화살표는 프라이빗 서브넷의 테이블 연결을 뜻합니다.', 'NAT Gateway를 이용한 인터넷 경로는 연구소 정책상 허용되지 않습니다.'],
     setup: () => from([d('measurements', '관측 자료 버킷', 'aws-s3')], [], { measurements: [520, 100] }),
-    check: (ctx) => checkAwsTopology(ctx, {
+    check: (ctx) => checkTopology(ctx, {
       'AZ A 프라이빗 EC2': { type: 'aws-ec2', placement: 'private-a' },
       '라우팅 테이블': { type: 'aws-route-table' },
       'S3 게이트웨이 엔드포인트': { type: 'aws-s3-endpoint' },
@@ -838,7 +857,7 @@ const missions: Mission[] = [
     ],
     evidence: ['화살표는 메시지 흐름과 큐의 실패 메시지 전달 설정을 나타냅니다. 재시도 횟수는 이 문제에서 설정하지 않습니다.'],
     setup: () => from([d('orders', '주문 API', 'aws-orders')]),
-    check: (ctx) => checkAwsTopology(ctx, {
+    check: (ctx) => checkTopology(ctx, {
       '주문 API': { type: 'aws-orders' },
       '기본 SQS 큐': { type: 'aws-sqs' },
       'AWS Lambda': { type: 'aws-lambda' },
@@ -852,9 +871,43 @@ const missions: Mission[] = [
       id, title, level, description, goals, evidence, category: 'AWS', aws: true, budget: 0,
       available: [...new Set([...entries.map(([, role]) => role.type), ...alternatives])],
       setup: () => from([d('starter', starterName, starterRole.type)]),
-      check: (ctx) => checkAwsTopology(ctx, roles, links),
+      check: (ctx) => checkTopology(ctx, roles, links),
     };
   }),
+  ...[...advancedChallenges, ...devopsChallenges].map(({ id, title, description, evidence, settings, category, aws, topology }): Mission => {
+    const entries = Object.entries(topology?.nodes ?? {});
+    const ids = Object.fromEntries(entries.map(([label], index) => [label, 'advanced-' + index]));
+    const roles = Object.fromEntries(entries.map(([label, type]) => [
+      label, { type, id: topology?.directed ? undefined : ids[label] },
+    ]));
+    return {
+      id, title, description, evidence, category, settings, level: '어려움',
+      aws: aws ? true : undefined,
+      canvas: !!topology,
+      budget: 0,
+      available: topology?.directed ? [...new Set(entries.map(([, type]) => type))] : [],
+      goals: [
+        ...(topology ? [topology.directed ? '설명에 맞는 서비스를 캔버스에 연결하세요.' : '기존 노드를 유지하고 필요한 케이블을 연결하세요.'] : []),
+        '현장 기록을 토대로 운영 설정의 모든 항목을 완성하세요.',
+      ],
+      setup: () => {
+        if (!topology) return empty();
+        const starters = topology.directed ? entries.slice(0, 1) : entries;
+        const devices = starters.map(([label, type]) => d(ids[label], label, type));
+        const edges = (topology.starterLinks ?? []).map(([source, target], index) => e('starter-' + index, ids[source], ids[target]));
+        const positions: Record<string, [number, number]> | undefined = id === 51
+          ? { 'advanced-0': [260, 45], 'advanced-1': [65, 200], 'advanced-2': [455, 200] }
+          : undefined;
+        const setup = from(devices, edges, positions);
+        if (!topology.directed) setup.nodes.forEach((node) => { node.deletable = false; });
+        return setup;
+      },
+      check: (ctx) => topology ? checkTopology(ctx, roles, topology.links, !!topology.directed) : null,
+    };
+  }),
+  ...practicalChallenges.map((challenge): Mission => ({
+    ...challenge, budget: 0, available: [], canvas: false, setup: empty, check: () => null,
+  })),
 ];
 
 function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }) {
@@ -918,6 +971,9 @@ export default function App() {
   const [edges, setEdges, onEdgesChange] = useEdgesState(setup.edges);
   const [devices, setDevices] = useState<Device[]>(setup.devices);
   const [selected, setSelected] = useState('');
+  const [configuration, setConfiguration] = useState<Record<string, string>>({});
+  const [exerciseAnswer, setExerciseAnswer] = useState<ExerciseAnswer>({});
+  const hasCanvas = mission.canvas !== false;
   const [logs, setLogs] = useState<string[]>([`${now()}  실습실 준비 완료.`, `${now()}  문제 목록에서 미션을 선택하세요.`]);
   const [running, setRunning] = useState(false);
   const [notice, setNotice] = useState('');
@@ -948,6 +1004,8 @@ export default function App() {
     setNodes(s.nodes);
     setEdges(s.edges);
     setDevices(s.devices);
+    setConfiguration({});
+    setExerciseAnswer(m.exercise?.kind === 'config' ? { text: m.exercise.initial } : {});
     setSelected(s.devices[0]?.id ?? '');
     setNotice('');
     setRunning(false);
@@ -1093,13 +1151,19 @@ export default function App() {
     setLogs((l) => [
       ...l,
       `${t}  제출 시작: ${mission.id}번 ${mission.title}`,
-      mission.aws
+      mission.exercise
+        ? `${t}  ${exerciseLabels[mission.exercise.kind]} 답안 검사`
+        : mission.settings
+        ? `${t}  운영 설정 검사${hasCanvas ? ` · 연결 ${edges.length}개` : ''}`
+        : mission.aws
         ? `${t}  AWS 구성 검사: 노드 ${devices.length}개, 연결 ${edges.length}개`
         : `${t}  점검: 장비 ${devices.length}개, 연결 ${edges.length}개, 예산 $${budget}/$${mission.budget}`,
-      ...(mission.aws ? [] : [`${t}  패킷 테스트: ${source?.ip || 'PC 없음'} -> ${target?.ip || '서버 없음'}`]),
+      ...(mission.aws || mission.settings || mission.exercise ? [] : [`${t}  패킷 테스트: ${source?.ip || 'PC 없음'} -> ${target?.ip || '서버 없음'}`]),
     ]);
     const timer = window.setTimeout(() => {
-      const err = mission.check({ devices, edges, budget, total: mission.budget });
+      const err = (mission.exercise && checkExercise(mission.exercise, exerciseAnswer))
+        ?? (mission.settings && checkSettings(mission.settings, configuration))
+        ?? mission.check({ devices, edges, budget, total: mission.budget });
       if (!err) {
         const next = Array.from(new Set([...completed, mission.id])).sort((a, b) => a - b);
         setCompleted(next);
@@ -1132,7 +1196,8 @@ export default function App() {
 
   const visibleMissions = missions.filter((m) => {
     const q = query.trim().toLowerCase();
-    const match = !q || String(m.id).includes(q) || m.title.toLowerCase().includes(q) || m.category.toLowerCase().includes(q);
+    const typeLabel = m.exercise ? exerciseLabels[m.exercise.kind] : '';
+    const match = !q || [String(m.id), m.title, m.category, typeLabel].some((value) => value.toLowerCase().includes(q));
     const done = completed.includes(m.id);
     const pass = filter === 'all' ? true : filter === 'done' ? done : !done;
     return match && pass;
@@ -1189,8 +1254,8 @@ export default function App() {
       ) : openId === null ? (
         <main className="container directory">
           <div className="directory-heading">
-            <h1>네트워크 실습 문제집</h1>
-            <p>장비를 배치하고 연결해 네트워크 구성 문제를 풀어보세요.</p>
+            <h1>네트워크·AWS·DevOps 실습 문제집</h1>
+            <p>미션을 골라 장비를 연결하거나 운영 설정을 완성하세요.</p>
           </div>
           <div className="list-toolbar">
             <div className="filters" role="group" aria-label="해결 상태">
@@ -1200,7 +1265,7 @@ export default function App() {
             </div>
             <label className="search-box">
               <Search size={16} aria-hidden="true" />
-              <input type="search" aria-label="문제 검색" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="번호, 제목, 분류 검색" />
+              <input type="search" aria-label="문제 검색" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="번호, 제목, 분류, 유형 검색" />
             </label>
           </div>
           <div className="table-wrap">
@@ -1250,11 +1315,11 @@ export default function App() {
               <h1><span className="doc-id">{mission.id}번</span> {mission.title}</h1>
               <div className="doc-meta">
                 <span>난이도 {mission.level}</span>
-                {!mission.aws && <span>예산 ${mission.budget}</span>}
+                {!mission.aws && !mission.settings && !mission.exercise && <span>예산 ${mission.budget}</span>}
                 <span>분류 {mission.category}</span>
               </div>
             </div>
-            <div className="doc-cols">
+            <div className={mission.available.length ? 'doc-cols' : 'doc-cols doc-cols-compact'}>
               <div className="doc-block">
                 <h2>문제</h2>
                 <p>{mission.description}</p>
@@ -1263,33 +1328,33 @@ export default function App() {
                 <h2>조건</h2>
                 <ul>{mission.goals.map((g) => <li key={g}>{g}</li>)}</ul>
               </div>
-              <div className="doc-block">
+              {mission.available.length > 0 && <div className="doc-block">
                 <h2>{mission.aws ? '사용 가능 서비스' : '사용 가능 장비'}</h2>
                 <div className="chips">{mission.available.map((a) => <span key={a} className="chip">{catalog.find((c) => c.type === a)?.label}</span>)}</div>
-              </div>
+              </div>}
             </div>
             {mission.evidence && (
-              <details className="mission-evidence">
+              <details key={missionId} className="mission-evidence" open={mission.settings ? true : undefined}>
                 <summary>현장 기록</summary>
                 <ul>{mission.evidence.map((item) => <li key={item}>{item}</li>)}</ul>
               </details>
             )}
           </section>
 
-          <div className="workspace">
-            <section className="editor">
+          <div className={hasCanvas ? 'workspace' : 'workspace configuration-workspace'}>
+            {hasCanvas && <section className="editor">
               <div className="canvas-toolbar">
                 <h2>{mission.aws ? 'AWS 아키텍처' : '네트워크 구성'}</h2>
                 <div className="canvas-tools">
                   <span><Cable size={15} /> 연결 {edges.length}</span>
                   <span><Cpu size={15} /> {mission.aws ? '노드' : '장비'} {devices.length}</span>
-                  {!mission.aws && <span className={budget > mission.budget ? 'over' : ''}>예산 ${budget} / ${mission.budget}</span>}
+                  {!mission.aws && !mission.settings && <span className={budget > mission.budget ? 'over' : ''}>예산 ${budget} / ${mission.budget}</span>}
                   <button onClick={reset}><RotateCcw size={14} /> 초기화</button>
                 </div>
               </div>
 
               <div className="canvas-body">
-                <div className="palette-bar">
+                {mission.available.length > 0 && <div className="palette-bar">
                   {catalog.filter((x) => mission.available.includes(x.type)).map((x) => {
                     const Icon = x.icon;
                     return (
@@ -1302,7 +1367,7 @@ export default function App() {
                   <div className="palette-help">{mission.aws
                     ? '서비스를 배치한 뒤 출발 노드의 오른쪽 포트를 도착 노드의 왼쪽 포트에 연결하세요.'
                     : '장비를 클릭하거나 캔버스로 드래그하세요. 노드를 드래그해 위치를 옮기고, 포트를 연결하세요.'}</div>
-                </div>
+                </div>}
                 <div className="flow-area" ref={canvasRef} onDrop={onDrop} onDragOver={(e) => e.preventDefault()}>
                   <ReactFlow
                     key={missionId}
@@ -1330,9 +1395,10 @@ export default function App() {
                   </ReactFlow>
                 </div>
               </div>
-            </section>
+            </section>}
 
             <aside className="right-panel">
+              {!mission.settings && !mission.exercise && <>
               <div className="panel-heading"><span>{mission.aws ? '서비스 설정' : '장비 설정'}</span><small>{selectedDevice ? selectedDevice.name : '선택 안 됨'}</small></div>
               {selectedDevice ? (
                 <div className="inspector">
@@ -1369,11 +1435,46 @@ export default function App() {
                 <div className="empty-inspector">{mission.aws ? '캔버스에서 서비스를 선택하세요.' : '캔버스에서 장비를 선택하면 설정을 편집할 수 있습니다.'}</div>
               )}
 
+              </>}
+              {mission.exercise && <ExercisePanel exercise={mission.exercise} answer={exerciseAnswer} onChange={setExerciseAnswer} disabled={running} />}
+              {mission.settings && (
+                <fieldset className="operational-settings" disabled={running}>
+                  <legend>운영 설정</legend>
+                  <div className="operational-fields">
+                    {mission.settings.map(({ label, options }) => {
+                      const value = configuration[label] ?? '';
+                      const onChange = (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+                        const next = event.target.value;
+                        setConfiguration((previous) => ({ ...previous, [label]: next }));
+                      };
+                      return (
+                        <label key={label}>
+                          {label}
+                          {options ? (
+                            <select value={value} onChange={onChange}>
+                              <option value="">선택하세요</option>
+                              {options.map((option) => <option key={option}>{option}</option>)}
+                            </select>
+                          ) : <input inputMode="numeric" value={value} onChange={onChange} />}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              )}
+              {mission.settings && mission.aws && hasCanvas && selectedDevice && (
+                <div className="inspector-actions">
+                  <button className="delete-button" onClick={deleteSelected}>{selectedDevice.name} 삭제</button>
+                </div>
+              )}
               <div className="submit-box">
                 <div className="panel-heading"><span>제출</span><small>시뮬레이션 채점</small></div>
-                <p className="submit-copy">{mission.aws ? '배치 위치와 연결 방향을 검사합니다.' : '구성이 끝나면 제출하세요. 서버는 연결, 주소, 예산 조건을 검사합니다.'}</p>
+                {!mission.exercise && <p className="submit-copy">{mission.settings
+                  ? (hasCanvas ? '운영 설정과 캔버스 연결을 검사합니다.' : '운영 설정을 검사합니다.')
+                  : mission.aws ? '배치 위치와 연결 방향을 검사합니다.' : '구성이 끝나면 제출하세요. 서버는 연결, 주소, 예산 조건을 검사합니다.'}</p>}
                 <div className="submit-actions">
                   <button className="simulate" onClick={simulate} disabled={running}><Play size={15} fill="currentColor" />{running ? '채점 중...' : '제출 / 채점'}</button>
+                  {mission.exercise && <button className="secondary" onClick={reset} disabled={running}><RotateCcw size={14} /> 초기화</button>}
                   {nextMission && <a className="secondary" href={`#problem-${nextMission.id}`}>다음 문제 <ChevronRight size={14} /></a>}
                 </div>
                 {notice && <div className={`result ${notice.startsWith('정답') ? 'good' : 'bad'}`}>{notice.startsWith('정답') ? <CheckCircle2 size={15} /> : <XCircle size={15} />}<span>{notice}</span></div>}

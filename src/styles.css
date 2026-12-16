@@ -209,3 +209,62 @@ h1 { margin: 0; font-size: 30px; letter-spacing: -.04em; line-height: 1.35; }
   .top-user svg { display: none; }
   .attack-home { padding-block: 24px 32px; }
 }
+
+.doc-cols-compact { grid-template-columns: 1.4fr 1fr; }
+.configuration-workspace { grid-template-columns: minmax(0, 1fr); }
+.operational-settings { min-width: 0; border: 0; padding: 0; margin: 0; }
+.operational-settings legend { font-weight: 700; padding: 0; margin-bottom: 8px; }
+.operational-fields { display: grid; gap: 12px; }
+.configuration-workspace .operational-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.operational-fields label { display: grid; align-content: start; gap: 4px; color: var(--ink); font-size: 13px; }
+.operational-fields :is(input, select) { width: 100%; min-height: 36px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 3px; background: #fff; }
+@media (max-width: 560px) {
+  .doc-cols-compact, .configuration-workspace .operational-fields { grid-template-columns: 1fr; }
+}
+
+.exercise-input { display: grid; gap: 5px; min-width: 0; font-size: 14px; font-weight: 600; }
+.exercise-input small, .exercise-stat, .exercise-order p, .exercise-preview p { color: var(--muted); font-size: 13px; }
+.exercise-input :is(input, select, textarea) { width: 100%; min-width: 0; min-height: 40px; border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; }
+.exercise-input :is(input, select) { font-weight: 400; }
+.exercise-input textarea { resize: vertical; tab-size: 2; }
+.exercise-terminal { border-radius: 4px; background: #15283b; color: #eef4ff; font: 14px/1.6 Consolas, monospace; }
+.exercise-terminal:focus-visible, .exercise-log input:focus-visible { outline-color: #588cbe; }
+.exercise-command { position: relative; display: block; }
+.exercise-command svg { position: absolute; left: 12px; top: 12px; color: #a1cee8; pointer-events: none; }
+.exercise-command input { padding-left: 38px; }
+.exercise-log { display: grid; padding: 8px; }
+.exercise-log label { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: start; padding: 8px; border-radius: 3px; cursor: pointer; overflow-wrap: anywhere; }
+.exercise-log label + label { border-top: 1px solid #385064; }
+.exercise-log label:has(input:checked) { background: #285274; }
+.exercise-log input { accent-color: #3379ae; }
+.exercise-files, .exercise-order { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px; }
+.exercise-files > div, .exercise-order > div { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--wash); }
+.exercise-path { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.exercise-path code, .exercise-preview code { overflow-wrap: anywhere; }
+.exercise-path button { display: grid; place-items: center; min-width: 36px; min-height: 36px; }
+.exercise-list { display: grid; gap: 4px; margin: 0; }
+ul.exercise-list { list-style: none; padding: 0; }
+ol.exercise-list { padding-left: 25px; }
+.exercise-list button, .exercise-path button { border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--accent-dark); }
+.exercise-list button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 5px 9px; text-align: left; }
+.exercise-list button:hover, .exercise-list button[aria-current] { border-color: #8eaec8; background: #eaf3fa; }
+.exercise-list svg { flex-shrink: 0; }
+.exercise-list button span { margin-left: auto; }
+.exercise-preview pre { margin: 8px 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.exercise-preview p:first-child, .exercise-order p { margin: 0; }
+.exercise-stat { margin: 10px 0 0; }
+.exercise-order h3 { margin: 0 0 8px; font-size: 14px; }
+.exercise-fields, .exercise-permissions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.exercise-fields label { padding: 10px; border: 1px solid var(--line); border-radius: 4px; }
+.exercise-fields select { white-space: normal; }
+.exercise-permissions fieldset { min-width: 0; margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 4px; }
+.exercise-permissions legend { margin: 0; padding: 0 4px; font-size: 14px; }
+.exercise-permissions label { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+
+@media (max-width: 680px) {
+  .exercise-files, .exercise-order, .exercise-fields { grid-template-columns: 1fr; }
+  .list-footer { flex-direction: column; gap: 6px; }
+  .list-footer > span { position: static; }
+  .pagination { flex-wrap: wrap; justify-content: center; }
+  .pagination button { min-width: 27px; }
+}
