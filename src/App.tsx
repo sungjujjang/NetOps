@@ -16,6 +16,8 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { TIME_ATTACK_SIZE, formatRecord, formatTime, readTimeAttack, saveTimeAttack, solveTimeAttackProblem, startTimeAttack, type TimeAttack } from './timeAttack';
+import { awsChallenges, awsPlacements, type AwsDeviceType, type AwsLinks, type AwsPlacement, type AwsRole } from './awsChallenges';
 import {
   Boxes,
   Box,
@@ -24,6 +26,7 @@ import {
   Inbox,
   ListTree,
   Zap,
+  Timer,
   Cable,
   CheckCircle2,
   ChevronLeft,
@@ -41,15 +44,7 @@ import {
   XCircle,
 } from 'lucide-react';
 
-type AwsDeviceType = 'aws-client' | 'aws-alb' | 'aws-ec2' | 'aws-route-table' | 'aws-s3-endpoint' | 'aws-nat' | 'aws-s3' | 'aws-orders' | 'aws-sqs' | 'aws-dlq' | 'aws-lambda';
 type DeviceType = 'pc' | 'laptop' | 'switch' | 'hub' | 'router' | 'firewall' | 'server' | AwsDeviceType;
-const awsPlacements = {
-  'private-a': 'AZ A · 프라이빗',
-  'private-b': 'AZ B · 프라이빗',
-  'public-a': 'AZ A · 퍼블릭',
-  'public-b': 'AZ B · 퍼블릭',
-} as const;
-type AwsPlacement = keyof typeof awsPlacements;
 type Device = { id: string; name: string; type: DeviceType; ip: string; mask: string; gateway: string; dns: string; price: number; status: 'online' | 'offline'; placement?: AwsPlacement };
 type Mission = {
   id: number;
@@ -86,6 +81,25 @@ const catalog: { type: DeviceType; label: string; price: number; icon: typeof Cp
   { type: 'aws-sqs', label: 'Amazon SQS', price: 0, icon: Inbox, tint: 'violet', hint: '처리 대기열' },
   { type: 'aws-dlq', label: 'SQS DLQ', price: 0, icon: Inbox, tint: 'red', hint: '반복 실패 메시지 보관' },
   { type: 'aws-lambda', label: 'AWS Lambda', price: 0, icon: Zap, tint: 'amber', hint: '메시지 처리 함수' },
+  { type: 'aws-cloudfront', label: 'Amazon CloudFront', price: 0, icon: Cloud, tint: 'cyan', hint: '엣지 콘텐츠 배포' },
+  { type: 'aws-rds', label: 'Amazon RDS', price: 0, icon: Database, tint: 'violet', hint: '관계형 데이터베이스' },
+  { type: 'aws-rds-replica', label: 'RDS 읽기 복제본', price: 0, icon: Database, tint: 'teal', hint: '비동기 읽기 복제' },
+  { type: 'aws-sns', label: 'Amazon SNS', price: 0, icon: Inbox, tint: 'violet', hint: '발행·구독 토픽' },
+  { type: 'aws-scheduler', label: 'EventBridge Scheduler', price: 0, icon: ListTree, tint: 'amber', hint: '예약된 호출' },
+  { type: 'aws-step-functions', label: 'AWS Step Functions', price: 0, icon: ListTree, tint: 'teal', hint: '상태 머신' },
+  { type: 'aws-efs', label: 'Amazon EFS', price: 0, icon: Database, tint: 'green', hint: '공용 NFS 파일 시스템' },
+  { type: 'aws-efs-target', label: 'EFS 마운트 대상', price: 0, icon: Network, tint: 'teal', hint: 'AZ별 NFS 액세스' },
+  { type: 'aws-office', label: '본사망', price: 0, icon: Network, tint: 'gray', hint: '온프레미스 네트워크' },
+  { type: 'aws-vpc', label: 'Amazon VPC', price: 0, icon: Boxes, tint: 'cyan', hint: '격리된 가상 네트워크' },
+  { type: 'aws-tgw', label: 'Transit Gateway', price: 0, icon: Network, tint: 'violet', hint: '중앙 네트워크 허브' },
+  { type: 'aws-vpn', label: 'Site-to-Site VPN', price: 0, icon: Shield, tint: 'teal', hint: '암호화 터널' },
+  { type: 'aws-api-gateway', label: 'Amazon API Gateway', price: 0, icon: Cloud, tint: 'violet', hint: '관리형 API' },
+  { type: 'aws-dynamodb', label: 'Amazon DynamoDB', price: 0, icon: Database, tint: 'cyan', hint: '키 기반 NoSQL 저장소' },
+  { type: 'aws-secrets', label: 'AWS Secrets Manager', price: 0, icon: Shield, tint: 'green', hint: '비밀 보관 및 교체' },
+  { type: 'aws-kms', label: 'AWS KMS', price: 0, icon: Shield, tint: 'amber', hint: '암호화 키 관리' },
+  { type: 'aws-lifecycle', label: 'S3 Lifecycle', price: 0, icon: ListTree, tint: 'teal', hint: '객체 자동 전환 규칙' },
+  { type: 'aws-glacier', label: 'S3 Glacier Deep Archive', price: 0, icon: Database, tint: 'cyan', hint: '장기 아카이브 계층' },
+  { type: 'aws-waf', label: 'AWS WAF', price: 0, icon: Shield, tint: 'red', hint: '웹 요청 검사' },
 ];
 
 function clone<T>(v: T): T { return JSON.parse(JSON.stringify(v)) as T; }
@@ -220,9 +234,7 @@ function ipv4Number(ip: string) {
   return ip.trim().split('.').reduce((value, octet) => value * 256 + Number(octet), 0);
 }
 
-type AwsRole = { type: AwsDeviceType; placement?: AwsPlacement };
-
-function checkAwsTopology(ctx: Ctx, roles: Record<string, AwsRole>, links: [string, string][]) {
+function checkAwsTopology(ctx: Ctx, roles: Record<string, AwsRole>, links: AwsLinks) {
   const nodes = new Map<string, Device>();
   const used = new Set<string>();
   for (const [label, role] of Object.entries(roles)) {
@@ -320,7 +332,7 @@ const missions: Mission[] = [
       const ips=ctx.devices.filter((x)=>isEnd(x.type)).map(x=>x.ip.trim()); if(new Set(ips).size!==ips.length) return '아직 중복 IP가 있습니다.';
       const sv=ctx.devices.find(x=>x.type==='server')!; for(const pc of ctx.devices.filter(x=>x.type==='pc')){ if(netOf(pc.ip)!==netOf(sv.ip)) return '대역 불일치.'; if(!reachable(ctx.devices,ctx.edges,pc.id,sv.id)) return '연결 확인 필요.'; }
       return null; } },
-  { id: 9, title: '잘못된 대역', category: '트러블슈팅', level: '보통', budget: 800, available: ['pc','switch','server'],
+  { id: 9, title: '잘못된 대역', category: '트러블슈팅', level: '보통', budget: 900, available: ['pc','switch','server'],
     description: '한 PC만 서버와 통신하지 못합니다. 설정을 점검하세요.',
     goals: ['모든 PC가 서버에 도달', '같은 대역으로 수정', '연결 유지'],
     setup: () => from([
@@ -369,7 +381,8 @@ const missions: Mission[] = [
     ], [], {'pc-01':[60,150],'switch-01':[230,150],'router-01':[400,150],'switch-02':[570,150],'server-01':[740,150]}),
     check: (ctx) => {
       const base = checkBasic(ctx,{minPc:1,minServer:1,minSwitch:2,minRouter:1,minEdges:4,allEndLinked:true}); if(base) return base;
-      const pc=byId(ctx.devices,'pc-01')!, sv=byId(ctx.devices,'server-01')!;
+      const pc=byId(ctx.devices,'pc-01'), sv=byId(ctx.devices,'server-01');
+      if (!pc || !sv) return '기존 PC와 서버를 보존하세요.';
       if(pc.gateway!=='192.168.10.1') return 'PC 게이트웨이를 확인하세요.'; if(sv.gateway!=='10.0.10.1') return '서버 게이트웨이를 확인하세요.';
       if(!reachable(ctx.devices,ctx.edges,pc.id,sv.id)) return '연결 경로가 없습니다.'; if(!pathIncludesType(ctx.devices,ctx.edges,pc.id,sv.id,'router')) return '라우터를 경유해야 합니다.';
       return null; } },
@@ -393,7 +406,8 @@ const missions: Mission[] = [
       {'pc-01':[60,150],'switch-01':[230,150],'router-01':[400,150],'switch-02':[570,150],'server-01':[740,150]}),
     check: (ctx) => {
       const base = checkBasic(ctx,{minPc:1,minServer:1,minSwitch:2,minRouter:1,minEdges:4,allEndLinked:true}); if(base) return base;
-      const pc=byId(ctx.devices,'pc-01')!, sv=byId(ctx.devices,'server-01')!;
+      const pc=byId(ctx.devices,'pc-01'), sv=byId(ctx.devices,'server-01');
+      if (!pc || !sv) return '기존 PC와 서버를 보존하세요.';
       if(pc.gateway!=='192.168.1.1') return 'PC 기본 게이트웨이가 잘못되었습니다.'; if(sv.gateway!=='10.0.0.1') return '서버 게이트웨이를 확인하세요.';
       if(!reachable(ctx.devices,ctx.edges,pc.id,sv.id)) return '경로가 없습니다.'; return null; } },
   { id: 15, title: '빠진 라우터 링크', category: '트러블슈팅', level: '보통', budget: 1500, available: ['pc','switch','router','server'],
@@ -406,7 +420,8 @@ const missions: Mission[] = [
       {'pc-01':[60,150],'switch-01':[230,150],'router-01':[400,150],'switch-02':[570,150],'server-01':[740,150]}),
     check: (ctx) => {
       const base = checkBasic(ctx,{minPc:1,minServer:1,minSwitch:2,minRouter:1,minEdges:4,allEndLinked:true}); if(base) return base;
-      const pc=byId(ctx.devices,'pc-01')!, sv=byId(ctx.devices,'server-01')!;
+      const pc=byId(ctx.devices,'pc-01'), sv=byId(ctx.devices,'server-01');
+      if (!pc || !sv) return '기존 PC와 서버를 보존하세요.';
       if(pc.gateway!=='192.168.1.1'||sv.gateway!=='10.0.0.1') return '게이트웨이 설정을 확인하세요.';
       if(!reachable(ctx.devices,ctx.edges,pc.id,sv.id)) return '아직 경로가 없습니다.'; if(!pathIncludesType(ctx.devices,ctx.edges,pc.id,sv.id,'router')) return '라우터를 경유해야 합니다.';
       return null; } },
@@ -420,8 +435,8 @@ const missions: Mission[] = [
       {'pc-01':[60,150],'switch-01':[230,150],'router-01':[400,150],'switch-02':[570,150],'server-01':[740,150]}),
     check: (ctx) => {
       const base = checkBasic(ctx,{minPc:1,minServer:1,minSwitch:2,minRouter:1,minEdges:4,allEndLinked:true}); if(base) return base;
-      const sv=byId(ctx.devices,'server-01')!; if(!sv.ip.startsWith('10.0.0.')||sv.gateway!=='10.0.0.1') return '서버 IP 또는 게이트웨이가 잘못되었습니다.';
-      const pc=byId(ctx.devices,'pc-01')!; if(!reachable(ctx.devices,ctx.edges,pc.id,sv.id)) return '경로를 확인하세요.'; return null; } },
+      const sv=byId(ctx.devices,'server-01'); if(!sv || !sv.ip.startsWith('10.0.0.')||sv.gateway!=='10.0.0.1') return '서버 IP 또는 게이트웨이가 잘못되었습니다.';
+      const pc=byId(ctx.devices,'pc-01'); if(!pc || !reachable(ctx.devices,ctx.edges,pc.id,sv.id)) return '경로를 확인하세요.'; return null; } },
   { id: 17, title: '원격 지사', category: '라우팅', level: '어려움', budget: 2200, available: ['pc','switch','router','server'],
     description: '본사(192.168.1.0/24) PC 2대와 지사(172.16.0.0/24) 서버 2대를 연결하세요.',
     goals: ['본사 PC 2대 / 지사 서버 2대', '서로 다른 대역', '모든 PC가 두 서버에 도달'],
@@ -509,7 +524,7 @@ const missions: Mission[] = [
       {'pc-01':[80,60],'pc-02':[80,150],'lap-01':[80,240],'switch-01':[360,150],'server-01':[640,150]}),
     check: (ctx) => {
       const base = checkBasic(ctx,{minEnd:4,minServer:1,minSwitch:1,minEdges:4,allEndLinked:true,noRouter:true}); if(base) return base;
-      const sv=byId(ctx.devices,'server-01')!; if(sv.dns!==sv.ip) return '서버 DNS 값도 서버 IP를 가리키게 하세요.';
+      const sv=byId(ctx.devices,'server-01'); if(!sv || sv.dns!==sv.ip) return '서버 DNS 값도 서버 IP를 가리키게 하세요.';
       for(const c of ctx.devices.filter(x=>x.type==='pc'||x.type==='laptop')){ if(c.dns!==sv.ip) return `${c.name}의 DNS 설정이 올바르지 않습니다.`; if(!reachable(ctx.devices,ctx.edges,c.id,sv.id)) return `${c.name} 연결 확인.`; }
       return null; } },
   { id: 25, title: '사무실 + DNS', category: '서비스', level: '어려움', budget: 1850, available: ['pc','laptop','switch','router','server'],
@@ -560,7 +575,7 @@ const missions: Mission[] = [
       {'pc-01':[60,60],'pc-02':[60,160],'lap-01':[60,260],'switch-01':[260,120],'router-01':[430,180],'switch-02':[600,240],'server-01':[760,120]}),
     check: (ctx) => {
       const base = checkBasic(ctx,{minEnd:4,minServer:1,minSwitch:2,minRouter:1,minEdges:6,allEndLinked:true}); if(base) return base;
-      const sv=byId(ctx.devices,'server-01')!; if(!sv.ip.startsWith('10.0.0.')||sv.gateway!=='10.0.0.1') return '서버 설정을 확인하세요.';
+      const sv=byId(ctx.devices,'server-01'); if(!sv || !sv.ip.startsWith('10.0.0.')||sv.gateway!=='10.0.0.1') return '서버 설정을 확인하세요.';
       const clients=ctx.devices.filter(x=>x.type==='pc'||x.type==='laptop');
       for(const c of clients){ if(!validIp(c.ip)||!validIp(c.gateway)||!sameNet(c.ip,c.gateway)) return `${c.name}의 IP/게이트웨이를 확인하세요.`; if(netOf(c.ip)===netOf(sv.ip)) return `${c.name}는 서버와 다른 대역이어야 합니다.`; if(!reachable(ctx.devices,ctx.edges,c.id,sv.id)) return `${c.name}가 서버에 도달하지 못합니다.`; }
       return null; } },
@@ -830,6 +845,16 @@ const missions: Mission[] = [
       'SQS DLQ': { type: 'aws-dlq' },
     }, [['주문 API', '기본 SQS 큐'], ['기본 SQS 큐', 'AWS Lambda'], ['기본 SQS 큐', 'SQS DLQ']]),
   },
+  ...awsChallenges.map(({ id, title, level, description, goals, evidence, roles, links, alternatives }): Mission => {
+    const entries = Object.entries(roles);
+    const [starterName, starterRole] = entries[0];
+    return {
+      id, title, level, description, goals, evidence, category: 'AWS', aws: true, budget: 0,
+      available: [...new Set([...entries.map(([, role]) => role.type), ...alternatives])],
+      setup: () => from([d('starter', starterName, starterRole.type)]),
+      check: (ctx) => checkAwsTopology(ctx, roles, links),
+    };
+  }),
 ];
 
 function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }) {
@@ -843,7 +868,7 @@ function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }
       <div className={`node-icon ${meta.tint}`}><Icon size={18} /></div>
       <div className="node-copy">
         <strong>{dev.name}</strong>
-        <small>{dev.type === 'aws-ec2' ? placement : dev.type.startsWith('aws-') ? meta.label : `${meta.label} · ${dev.status === 'online' ? '온라인' : '오프라인'}`}</small>
+        <small>{['aws-ec2', 'aws-efs-target'].includes(dev.type) ? placement : dev.type.startsWith('aws-') ? meta.label : `${meta.label} · ${dev.status === 'online' ? '온라인' : '오프라인'}`}</small>
       </div>
       <Handle type="source" position={Position.Right} />
     </div>
@@ -851,20 +876,37 @@ function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }
 }
 const nodeTypes = { device: DeviceNode };
 const PAGE_SIZE = 10;
+const missionIds = missions.map(({ id }) => id);
+const TIME_ATTACK_ROUTE = '#time-attack';
 const filters = [
   { value: 'all', label: '전체 문제' },
   { value: 'todo', label: '미해결' },
   { value: 'done', label: '해결' },
 ] as const;
 
-function readMissionRoute() {
-  const match = window.location.hash.match(/^#problem-(\d+)$/);
+function readMissionRoute(hash: string) {
+  const match = hash.match(/^#problem-(\d+)$/);
   const id = match ? Number(match[1]) : null;
   return missions.some((mission) => mission.id === id) ? id : null;
 }
 
+function AttackClock({ startedAt }: { startedAt: number }) {
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    setClock(Date.now());
+    const interval = window.setInterval(() => setClock(Date.now()), 250);
+    return () => window.clearInterval(interval);
+  }, [startedAt]);
+  return <time role="timer" aria-label="경과 시간">{formatTime(clock - startedAt)}</time>;
+}
+
 export default function App() {
-  const [openId, setOpenId] = useState(readMissionRoute);
+  const [hash, setHash] = useState(() => window.location.hash);
+  const [timeAttack, setTimeAttack] = useState(() => readTimeAttack(missionIds));
+  const isTimed = hash === TIME_ATTACK_ROUTE;
+  const timedRun = isTimed ? timeAttack.active : null;
+  const openId = timedRun ? timedRun.ids[timedRun.solved] : readMissionRoute(hash);
+  const loadedInTimeAttack = useRef(isTimed);
   const [missionId, setMissionId] = useState(() => {
     if (openId !== null) return openId;
     const saved = Number(localStorage.getItem('netops-mission') || 1);
@@ -901,7 +943,8 @@ export default function App() {
     const m = missions.find((x) => x.id === id) ?? missions[0];
     const s = m.setup();
     setMissionId(m.id);
-    localStorage.setItem('netops-mission', String(m.id));
+    loadedInTimeAttack.current = isTimed;
+    if (!isTimed) localStorage.setItem('netops-mission', String(m.id));
     setNodes(s.nodes);
     setEdges(s.edges);
     setDevices(s.devices);
@@ -913,7 +956,9 @@ export default function App() {
 
   useEffect(() => {
     const onRouteChange = () => {
-      setOpenId(readMissionRoute());
+      clearRunTimers();
+      setRunning(false);
+      setHash(window.location.hash);
       window.scrollTo(0, 0);
     };
     window.addEventListener('hashchange', onRouteChange);
@@ -925,8 +970,29 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (openId !== null && openId !== missionId) loadMission(openId);
-  }, [openId, missionId]);
+    if (openId !== null && (openId !== missionId || loadedInTimeAttack.current !== isTimed)) {
+      loadMission(openId);
+    }
+  }, [openId, missionId, isTimed]);
+
+  const updateTimeAttack = (next: TimeAttack, finished = false) => {
+    setTimeAttack(saveTimeAttack(next, finished));
+  };
+
+  const beginTimedRun = () => {
+    const next = startTimeAttack(timeAttack, missionIds, Date.now());
+    if (!next.active) return;
+    loadMission(next.active.ids[0]);
+    updateTimeAttack(next);
+    window.scrollTo(0, 0);
+  };
+
+  const endTimedRun = () => {
+    clearRunTimers();
+    setRunning(false);
+    updateTimeAttack({ ...timeAttack, active: null });
+    window.scrollTo(0, 0);
+  };
 
   const syncNodeDevice = (id: string, patch: Partial<Device>) => {
     setNodes((ns) => ns.map((node) => {
@@ -1022,6 +1088,7 @@ export default function App() {
     setNotice('');
     const source = devices.find((d) => d.type === 'pc');
     const target = devices.find((d) => d.type === 'server');
+    const submittedAt = Date.now();
     const t = now();
     setLogs((l) => [
       ...l,
@@ -1038,7 +1105,13 @@ export default function App() {
         setCompleted(next);
         localStorage.setItem('netops-completed', JSON.stringify(next));
         setLogs((l) => [...l, `${now()}  결과: 정답`, `${now()}  ${mission.title} 조건을 만족했습니다.`]);
-        setNotice('정답입니다. 다음 미션을 선택하세요.');
+        if (timedRun) {
+          const nextRun = solveTimeAttackProblem(timeAttack, mission.id, submittedAt);
+          updateTimeAttack(nextRun, nextRun.active === null);
+          window.scrollTo(0, 0);
+        } else {
+          setNotice('정답입니다. 다음 미션을 선택하세요.');
+        }
       } else {
         setLogs((l) => [...l, `${now()}  결과: 오답`, `${now()}  이유: ${err}`]);
         setNotice(`오답: ${err}`);
@@ -1071,7 +1144,7 @@ export default function App() {
   const currentPage = Math.min(page, pageCount);
   const offset = (currentPage - 1) * PAGE_SIZE;
   const pageMissions = visibleMissions.slice(offset, offset + PAGE_SIZE);
-  const nextMission = missions[missions.findIndex((m) => m.id === missionId) + 1];
+  const nextMission = isTimed ? undefined : missions[missions.findIndex((m) => m.id === missionId) + 1];
 
   return (
     <div className="app-shell">
@@ -1082,7 +1155,8 @@ export default function App() {
             <b>NetOps</b>
           </a>
           <nav className="top-links" aria-label="주 메뉴">
-            <a href="#problems" aria-current={openId === null ? 'page' : undefined}>문제 목록</a>
+            <a href="#problems" aria-current={!isTimed && openId === null ? 'page' : undefined}>문제 목록</a>
+            <a href={TIME_ATTACK_ROUTE} aria-current={isTimed ? 'page' : undefined}>타임어택</a>
           </nav>
           <div className="top-user"><CheckCircle2 size={16} aria-hidden="true" /> 해결 <strong>{solvedCount}</strong><span>/ {missions.length}</span></div>
         </div>
@@ -1092,7 +1166,7 @@ export default function App() {
         <nav className="container location" aria-label="현재 위치">
           <a href="#problems">문제집</a>
           <ChevronRight size={13} aria-hidden="true" />
-          {openId === null ? <span aria-current="page">문제 목록</span> : <>
+          {isTimed ? <span aria-current="page">타임어택</span> : openId === null ? <span aria-current="page">문제 목록</span> : <>
             <a href="#problems">문제 목록</a>
             <ChevronRight size={13} aria-hidden="true" />
             <span aria-current="page">{openId}번 문제</span>
@@ -1100,7 +1174,19 @@ export default function App() {
         </nav>
       </div>
 
-      {openId === null ? (
+      {isTimed && !timedRun ? (
+        <main className="container attack-home">
+          <div className="directory-heading">
+            <h1>타임어택</h1>
+            <p>무작위로 뽑힌 {TIME_ATTACK_SIZE}문제를 순서대로 풀어보세요. 마지막 정답을 제출할 때 시간이 기록됩니다. 다른 화면을 봐도 시간은 계속 흐릅니다.</p>
+          </div>
+          <dl className="attack-records">
+            <div><dt>최고 기록</dt><dd>{timeAttack.best === null ? '기록 없음' : formatRecord(timeAttack.best)}</dd></div>
+            <div><dt>최근 기록</dt><dd>{timeAttack.latest === null ? '기록 없음' : formatRecord(timeAttack.latest)}</dd></div>
+          </dl>
+          <button className="simulate attack-start" onClick={beginTimedRun}><Play size={15} aria-hidden="true" />{timeAttack.latest === null ? '타임어택 시작' : '다시 도전'}</button>
+        </main>
+      ) : openId === null ? (
         <main className="container directory">
           <div className="directory-heading">
             <h1>네트워크 실습 문제집</h1>
@@ -1150,6 +1236,15 @@ export default function App() {
         </main>
       ) : (
         <main className="container practice">
+          {timedRun && (
+            <div className="attack-bar">
+              <span role="status"><strong>타임어택</strong> {timedRun.solved + 1} / {TIME_ATTACK_SIZE}번째 문제</span>
+              <div className="attack-controls">
+                <span className="attack-clock"><Timer size={16} aria-hidden="true" /><AttackClock startedAt={timedRun.startedAt} /></span>
+                <button className="secondary" onClick={endTimedRun}>도전 종료</button>
+              </div>
+            </div>
+          )}
           <section className="problem-doc">
             <div className="doc-title-row">
               <h1><span className="doc-id">{mission.id}번</span> {mission.title}</h1>
@@ -1245,7 +1340,7 @@ export default function App() {
                     <div className={`node-icon ${selectedMeta?.tint ?? 'cyan'}`}>{selectedMeta ? <selectedMeta.icon size={18} /> : <Cpu size={18} />}</div>
                     <div><b>{selectedDevice.name}</b><small>{selectedMeta?.label}</small></div>
                   </div>
-                  {selectedDevice.type === 'aws-ec2' ? (
+                  {['aws-ec2', 'aws-efs-target'].includes(selectedDevice.type) ? (
                     <label>서브넷
                       <select value={selectedDevice.placement ?? ''} onChange={(event) => updateDevice({
                         placement: (event.target.value || undefined) as AwsPlacement | undefined,

@@ -27,7 +27,7 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--accent-dark); text-decoration: none; }
 .brand b { font-size: 26px; letter-spacing: -.045em; line-height: 1; }
 .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; background: var(--accent-dark); border-radius: 4px; color: #fff; }
-.top-links { align-self: stretch; display: flex; }
+.top-links { align-self: stretch; display: flex; gap: 20px; }
 .top-links a { display: flex; align-items: center; border-bottom: 2px solid transparent; padding-inline: 3px; font-size: 14px; font-weight: 650; color: var(--ink); text-decoration: none; }
 .top-links a:hover, .top-links a[aria-current] { border-color: var(--accent); color: var(--accent); }
 .top-user { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; white-space: nowrap; }
@@ -190,3 +190,22 @@ h1 { margin: 0; font-size: 30px; letter-spacing: -.04em; line-height: 1.35; }
 .mission-evidence { margin-top: 16px; padding: 8px 12px; border: 1px solid var(--line); background: var(--wash); font-size: 13px; }
 .mission-evidence summary { color: var(--accent); font-weight: 650; cursor: pointer; }
 .mission-evidence ul { margin: 8px 0 0; padding-left: 18px; }
+
+.attack-home { padding-block: 32px 44px; }
+.attack-records { display: flex; flex-wrap: wrap; gap: 12px 40px; padding-block: 16px; margin: 0 0 20px; border-block: 1px solid var(--line); }
+.attack-records dt { color: var(--muted); font-size: 13px; }
+.attack-records dd { margin: 4px 0 0; color: var(--accent-dark); font-size: 23px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.attack-start { padding: 8px 13px; }
+.attack-bar, .attack-controls, .attack-clock { display: flex; align-items: center; gap: 10px; }
+.attack-bar { justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; padding: 8px 12px; background: var(--wash); border: 1px solid var(--line); font-size: 13px; }
+.attack-bar strong { margin-right: 5px; color: var(--accent-dark); }
+.attack-clock { gap: 5px; color: var(--accent-dark); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 560px) {
+  .masthead { gap: 9px; }
+  .top-links { gap: 7px; }
+  .top-links a { font-size: 12px; white-space: nowrap; }
+  .top-user { gap: 3px; font-size: 11px; }
+  .top-user svg { display: none; }
+  .attack-home { padding-block: 24px 32px; }
+}
