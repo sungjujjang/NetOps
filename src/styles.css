@@ -14,7 +14,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; }
-button, input { color: inherit; font: inherit; }
+button, input, select { color: inherit; font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
 a { color: var(--accent); text-underline-offset: 3px; }
@@ -136,7 +136,7 @@ h1 { margin: 0; font-size: 30px; letter-spacing: -.04em; line-height: 1.35; }
 .inspector-device { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .inspector-device b, .inspector-device small { display: block; }
 .inspector label { display: block; margin-top: 8px; font-size: 12px; font-weight: 600; }
-.inspector input { display: block; width: 100%; border: 1px solid var(--line); border-radius: 3px; padding: 6px 8px; margin-top: 4px; font: 13px/1.4 Consolas, monospace; }
+.inspector :is(input, select) { display: block; width: 100%; border: 1px solid var(--line); border-radius: 3px; padding: 6px 8px; margin-top: 4px; font: 13px/1.4 Consolas, monospace; }
 .inspector-note, .empty-inspector, .submit-copy { color: var(--muted); font-size: 13px; }
 .empty-inspector { padding: 12px; background: var(--wash); }
 .inspector-actions { margin-top: 10px; }

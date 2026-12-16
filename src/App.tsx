@@ -7,6 +7,7 @@ import {
   useEdgesState,
   useNodesState,
   Handle,
+  MarkerType,
   Position,
   type Connection,
   type Edge,
@@ -16,7 +17,13 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  Boxes,
   Box,
+  Cloud,
+  Database,
+  Inbox,
+  ListTree,
+  Zap,
   Cable,
   CheckCircle2,
   ChevronLeft,
@@ -34,8 +41,16 @@ import {
   XCircle,
 } from 'lucide-react';
 
-type DeviceType = 'pc' | 'laptop' | 'switch' | 'hub' | 'router' | 'firewall' | 'server';
-type Device = { id: string; name: string; type: DeviceType; ip: string; mask: string; gateway: string; dns: string; price: number; status: 'online' | 'offline' };
+type AwsDeviceType = 'aws-client' | 'aws-alb' | 'aws-ec2' | 'aws-route-table' | 'aws-s3-endpoint' | 'aws-nat' | 'aws-s3' | 'aws-orders' | 'aws-sqs' | 'aws-dlq' | 'aws-lambda';
+type DeviceType = 'pc' | 'laptop' | 'switch' | 'hub' | 'router' | 'firewall' | 'server' | AwsDeviceType;
+const awsPlacements = {
+  'private-a': 'AZ A · 프라이빗',
+  'private-b': 'AZ B · 프라이빗',
+  'public-a': 'AZ A · 퍼블릭',
+  'public-b': 'AZ B · 퍼블릭',
+} as const;
+type AwsPlacement = keyof typeof awsPlacements;
+type Device = { id: string; name: string; type: DeviceType; ip: string; mask: string; gateway: string; dns: string; price: number; status: 'online' | 'offline'; placement?: AwsPlacement };
 type Mission = {
   id: number;
   title: string;
@@ -46,6 +61,7 @@ type Mission = {
   description: string;
   goals: string[];
   evidence?: string[];
+  aws?: true;
   setup: () => { devices: Device[]; nodes: Node[]; edges: Edge[] };
   check: (ctx: Ctx) => string | null;
 };
@@ -59,6 +75,17 @@ const catalog: { type: DeviceType; label: string; price: number; icon: typeof Cp
   { type: 'router', label: '라우터', price: 350, icon: RouterIcon, tint: 'amber', hint: '네트워크 간 연결' },
   { type: 'firewall', label: '방화벽', price: 400, icon: Shield, tint: 'red', hint: '내부/외부 경계 보호' },
   { type: 'server', label: '서버', price: 500, icon: Server, tint: 'green', hint: '서비스/DNS 제공' },
+  { type: 'aws-client', label: '외부 사용자', price: 0, icon: Monitor, tint: 'gray', hint: '웹 요청 출발점' },
+  { type: 'aws-alb', label: 'Application Load Balancer', price: 0, icon: Network, tint: 'violet', hint: '웹 요청 분산' },
+  { type: 'aws-ec2', label: 'Amazon EC2', price: 0, icon: Cpu, tint: 'amber', hint: '가상 서버' },
+  { type: 'aws-route-table', label: '라우팅 테이블', price: 0, icon: ListTree, tint: 'violet', hint: '서브넷 경로 정의' },
+  { type: 'aws-s3-endpoint', label: 'S3 게이트웨이 엔드포인트', price: 0, icon: Cloud, tint: 'teal', hint: 'VPC에서 S3로 비공개 연결' },
+  { type: 'aws-nat', label: 'NAT Gateway', price: 0, icon: RouterIcon, tint: 'red', hint: '인터넷 송신 경로' },
+  { type: 'aws-s3', label: 'Amazon S3', price: 0, icon: Database, tint: 'green', hint: '객체 스토리지' },
+  { type: 'aws-orders', label: '주문 API', price: 0, icon: Boxes, tint: 'gray', hint: '주문 메시지 생성' },
+  { type: 'aws-sqs', label: 'Amazon SQS', price: 0, icon: Inbox, tint: 'violet', hint: '처리 대기열' },
+  { type: 'aws-dlq', label: 'SQS DLQ', price: 0, icon: Inbox, tint: 'red', hint: '반복 실패 메시지 보관' },
+  { type: 'aws-lambda', label: 'AWS Lambda', price: 0, icon: Zap, tint: 'amber', hint: '메시지 처리 함수' },
 ];
 
 function clone<T>(v: T): T { return JSON.parse(JSON.stringify(v)) as T; }
@@ -68,12 +95,13 @@ function readCompleted(): number[] {
 }
 
 function priceOf(type: DeviceType) {
-  return type === 'pc' ? 100 : type === 'laptop' ? 120 : type === 'switch' ? 200 : type === 'hub' ? 80 : type === 'router' ? 350 : type === 'firewall' ? 400 : 500;
+  return catalog.find((item) => item.type === type)?.price ?? 0;
 }
 function labelOf(type: DeviceType) {
   return catalog.find((c) => c.type === type)?.label ?? type;
 }
 function prefixOf(type: DeviceType) {
+  if (type.startsWith('aws-')) return type.slice(4).toUpperCase();
   return type === 'pc' ? 'PC' : type === 'laptop' ? 'LAP' : type === 'switch' ? 'SW' : type === 'hub' ? 'HUB' : type === 'router' ? 'RTR' : type === 'firewall' ? 'FW' : 'SRV';
 }
 function isEnd(type: DeviceType) { return type === 'pc' || type === 'laptop' || type === 'server'; }
@@ -190,6 +218,28 @@ function checkLab(ctx: Ctx, required: string[]) {
 
 function ipv4Number(ip: string) {
   return ip.trim().split('.').reduce((value, octet) => value * 256 + Number(octet), 0);
+}
+
+type AwsRole = { type: AwsDeviceType; placement?: AwsPlacement };
+
+function checkAwsTopology(ctx: Ctx, roles: Record<string, AwsRole>, links: [string, string][]) {
+  const nodes = new Map<string, Device>();
+  const used = new Set<string>();
+  for (const [label, role] of Object.entries(roles)) {
+    const device = ctx.devices.find((candidate) =>
+      !used.has(candidate.id) && candidate.type === role.type && (!role.placement || candidate.placement === role.placement),
+    );
+    if (!device) return `${label} 배치를 확인하세요.`;
+    nodes.set(label, device);
+    used.add(device.id);
+  }
+  if (used.size !== ctx.devices.length) return '요구사항에 없는 서비스가 배치되어 있습니다.';
+  for (const [source, target] of links) {
+    if (!ctx.edges.some((edge) => edge.source === nodes.get(source)?.id && edge.target === nodes.get(target)?.id)) {
+      return `${source}에서 ${target}(으)로 이어지는 연결을 확인하세요.`;
+    }
+  }
+  return ctx.edges.length === links.length ? null : '요구사항에 없는 연결이 남아 있습니다.';
 }
 
 const missions: Mission[] = [
@@ -726,10 +776,65 @@ const missions: Mission[] = [
       return labPath(ctx, '공개-PC', '안내-SRV', ['FW-보존']) ? null : '보존 방화벽이 없어도 안내 서버는 운영되어야 합니다.';
     },
   },
+  {
+    id: 36, title: 'AZ 하나가 멈춘 예매 오픈', category: 'AWS', level: '어려움', aws: true,
+    budget: 0, available: ['aws-client', 'aws-alb', 'aws-ec2', 'aws-nat'],
+    description: '공연 예매 오픈 직전입니다. 외부 요청을 받아야 하지만, 가용 영역 한 곳의 웹 인스턴스가 내려가도 다른 영역에서 예매를 받을 수 있어야 합니다.',
+    goals: [
+      '외부 사용자가 퍼블릭 Application Load Balancer를 통해 접속하게 하세요.',
+      'EC2 두 대를 각각 AZ A와 AZ B의 프라이빗 서브넷에 배치하고, 로드 밸런서를 두 인스턴스에 연결하세요.',
+      'EC2로 직접 들어오는 사용자 연결은 금지합니다.',
+    ],
+    evidence: ['이 문제의 ALB는 두 AZ의 퍼블릭 서브넷에 이미 활성화된 것으로 가정합니다. 화살표는 웹 요청 방향입니다.'],
+    setup: () => from([d('visitor', '외부 사용자', 'aws-client')]),
+    check: (ctx) => checkAwsTopology(ctx, {
+      '외부 사용자': { type: 'aws-client' },
+      'Application Load Balancer': { type: 'aws-alb' },
+      'AZ A 프라이빗 EC2': { type: 'aws-ec2', placement: 'private-a' },
+      'AZ B 프라이빗 EC2': { type: 'aws-ec2', placement: 'private-b' },
+    }, [['외부 사용자', 'Application Load Balancer'], ['Application Load Balancer', 'AZ A 프라이빗 EC2'], ['Application Load Balancer', 'AZ B 프라이빗 EC2']]),
+  },
+  {
+    id: 37, title: '인터넷 없는 관측 자료 보관소', category: 'AWS', level: '어려움', aws: true,
+    budget: 0, available: ['aws-ec2', 'aws-route-table', 'aws-s3-endpoint', 'aws-s3', 'aws-nat'],
+    description: '연구소의 EC2가 같은 리전의 Amazon S3 버킷에 관측 자료를 보냅니다. 프라이빗 서브넷은 인터넷 송신 없이 운영해야 하고, S3에만 연결하면 됩니다.',
+    goals: [
+      'EC2를 AZ A의 프라이빗 서브넷에 배치하세요.',
+      'EC2에서 이 서브넷의 라우팅 테이블로 연결하고, S3용 비공개 경로를 구성하세요.',
+      '라우팅 테이블 다음에 S3 게이트웨이 엔드포인트를 연결하고, 엔드포인트에서 S3로 연결하세요.',
+    ],
+    evidence: ['화살표는 서비스 의존성을 나타냅니다. EC2에서 라우팅 테이블로 향하는 화살표는 프라이빗 서브넷의 테이블 연결을 뜻합니다.', 'NAT Gateway를 이용한 인터넷 경로는 연구소 정책상 허용되지 않습니다.'],
+    setup: () => from([d('measurements', '관측 자료 버킷', 'aws-s3')], [], { measurements: [520, 100] }),
+    check: (ctx) => checkAwsTopology(ctx, {
+      'AZ A 프라이빗 EC2': { type: 'aws-ec2', placement: 'private-a' },
+      '라우팅 테이블': { type: 'aws-route-table' },
+      'S3 게이트웨이 엔드포인트': { type: 'aws-s3-endpoint' },
+      'Amazon S3': { type: 'aws-s3' },
+    }, [['AZ A 프라이빗 EC2', '라우팅 테이블'], ['라우팅 테이블', 'S3 게이트웨이 엔드포인트'], ['S3 게이트웨이 엔드포인트', 'Amazon S3']]),
+  },
+  {
+    id: 38, title: '한 주문이 대기열을 막는 밤', category: 'AWS', level: '어려움', aws: true,
+    budget: 0, available: ['aws-orders', 'aws-sqs', 'aws-dlq', 'aws-lambda', 'aws-s3'],
+    description: '굿즈 주문이 한꺼번에 들어옵니다. 주문을 받는 API와 처리 함수를 분리하고, 계속 실패하는 메시지는 운영팀이 따로 조사할 수 있게 보관하세요.',
+    goals: [
+      '주문 API에서 Amazon SQS 기본 큐로 메시지를 보내고, 기본 큐를 AWS Lambda의 이벤트 소스로 연결하세요.',
+      '처리 재시도 한도를 넘은 메시지를 보관할 SQS DLQ를 배치하고, 기본 큐에서 DLQ로 연결하세요.',
+      'DLQ 메시지는 처리 Lambda로 자동 전달하지 마세요.',
+    ],
+    evidence: ['화살표는 메시지 흐름과 큐의 실패 메시지 전달 설정을 나타냅니다. 재시도 횟수는 이 문제에서 설정하지 않습니다.'],
+    setup: () => from([d('orders', '주문 API', 'aws-orders')]),
+    check: (ctx) => checkAwsTopology(ctx, {
+      '주문 API': { type: 'aws-orders' },
+      '기본 SQS 큐': { type: 'aws-sqs' },
+      'AWS Lambda': { type: 'aws-lambda' },
+      'SQS DLQ': { type: 'aws-dlq' },
+    }, [['주문 API', '기본 SQS 큐'], ['기본 SQS 큐', 'AWS Lambda'], ['기본 SQS 큐', 'SQS DLQ']]),
+  },
 ];
 
 function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }) {
   const dev = data.device;
+  const placement = dev.placement ? awsPlacements[dev.placement] : '서브넷 미지정';
   const meta = catalog.find((x) => x.type === dev.type) ?? catalog[0];
   const Icon = meta.icon;
   return (
@@ -738,7 +843,7 @@ function DeviceNode({ data, selected }: NodeProps & { data: { device: Device } }
       <div className={`node-icon ${meta.tint}`}><Icon size={18} /></div>
       <div className="node-copy">
         <strong>{dev.name}</strong>
-        <small>{meta.label} · {dev.status === 'online' ? '온라인' : '오프라인'}</small>
+        <small>{dev.type === 'aws-ec2' ? placement : dev.type.startsWith('aws-') ? meta.label : `${meta.label} · ${dev.status === 'online' ? '온라인' : '오프라인'}`}</small>
       </div>
       <Handle type="source" position={Position.Right} />
     </div>
@@ -831,16 +936,21 @@ export default function App() {
     }));
   };
 
-  const updateDevice = (key: keyof Device, value: string) => {
+  const updateDevice = (patch: Partial<Device>) => {
     if (!selected) return;
-    setDevices((ds) => ds.map((dev) => (dev.id === selected ? { ...dev, [key]: value } : dev)));
-    syncNodeDevice(selected, { [key]: value } as Partial<Device>);
+    setDevices((ds) => ds.map((dev) => (dev.id === selected ? { ...dev, ...patch } : dev)));
+    syncNodeDevice(selected, patch);
   };
 
   const onConnect = useCallback((c: Connection) => {
     if (!c.source || !c.target || c.source === c.target) return;
-    setEdges((es) => addEdge({ ...c, type: 'smoothstep', animated: false, style: { stroke: '#5b86ad', strokeWidth: 2 } }, es));
-  }, [setEdges]);
+    setEdges((es) => addEdge({
+      ...c,
+      type: 'smoothstep',
+      style: { stroke: '#5b86ad', strokeWidth: 2 },
+      markerEnd: mission.aws ? { type: MarkerType.ArrowClosed, color: '#5b86ad' } : undefined,
+    }, es));
+  }, [mission.aws, setEdges]);
 
   const placeDevice = (type: DeviceType, position: { x: number; y: number }) => {
     const item = catalog.find((x) => x.type === type);
@@ -873,6 +983,17 @@ export default function App() {
 
   const onPaletteClick = (type: DeviceType) => {
     if (pendingPos.current) { placeDevice(type, pendingPos.current); pendingPos.current = null; return; }
+    if (mission.aws) {
+      const slots = Array.from({ length: nodes.length * 4 + 1 }, (_, index) => ({
+        x: 40 + index % 3 * 220,
+        y: 65 + Math.floor(index / 3) * 100,
+      }));
+      const position = slots.find(({ x, y }) =>
+        nodes.every((node) => Math.abs(node.position.x - x) >= 190 || Math.abs(node.position.y - y) >= 52),
+      );
+      if (position) placeDevice(type, position);
+      return;
+    }
     if (flowRef.current && canvasRef.current) {
       const bounds = canvasRef.current.getBoundingClientRect();
       placeDevice(type, flowRef.current.screenToFlowPosition({ x: bounds.left + bounds.width / 2 - 40, y: bounds.top + bounds.height / 2 - 20 }));
@@ -905,8 +1026,10 @@ export default function App() {
     setLogs((l) => [
       ...l,
       `${t}  제출 시작: ${mission.id}번 ${mission.title}`,
-      `${t}  점검: 장비 ${devices.length}개, 연결 ${edges.length}개, 예산 $${budget}/$${mission.budget}`,
-      `${t}  패킷 테스트: ${source?.ip || 'PC 없음'} -> ${target?.ip || '서버 없음'}`,
+      mission.aws
+        ? `${t}  AWS 구성 검사: 노드 ${devices.length}개, 연결 ${edges.length}개`
+        : `${t}  점검: 장비 ${devices.length}개, 연결 ${edges.length}개, 예산 $${budget}/$${mission.budget}`,
+      ...(mission.aws ? [] : [`${t}  패킷 테스트: ${source?.ip || 'PC 없음'} -> ${target?.ip || '서버 없음'}`]),
     ]);
     const timer = window.setTimeout(() => {
       const err = mission.check({ devices, edges, budget, total: mission.budget });
@@ -936,7 +1059,7 @@ export default function App() {
 
   const visibleMissions = missions.filter((m) => {
     const q = query.trim().toLowerCase();
-    const match = !q || String(m.id).includes(q) || m.title.toLowerCase().includes(q) || m.category.includes(q);
+    const match = !q || String(m.id).includes(q) || m.title.toLowerCase().includes(q) || m.category.toLowerCase().includes(q);
     const done = completed.includes(m.id);
     const pass = filter === 'all' ? true : filter === 'done' ? done : !done;
     return match && pass;
@@ -1032,7 +1155,7 @@ export default function App() {
               <h1><span className="doc-id">{mission.id}번</span> {mission.title}</h1>
               <div className="doc-meta">
                 <span>난이도 {mission.level}</span>
-                <span>예산 ${mission.budget}</span>
+                {!mission.aws && <span>예산 ${mission.budget}</span>}
                 <span>분류 {mission.category}</span>
               </div>
             </div>
@@ -1046,7 +1169,7 @@ export default function App() {
                 <ul>{mission.goals.map((g) => <li key={g}>{g}</li>)}</ul>
               </div>
               <div className="doc-block">
-                <h2>사용 가능 장비</h2>
+                <h2>{mission.aws ? '사용 가능 서비스' : '사용 가능 장비'}</h2>
                 <div className="chips">{mission.available.map((a) => <span key={a} className="chip">{catalog.find((c) => c.type === a)?.label}</span>)}</div>
               </div>
             </div>
@@ -1061,11 +1184,11 @@ export default function App() {
           <div className="workspace">
             <section className="editor">
               <div className="canvas-toolbar">
-                <h2>네트워크 구성</h2>
+                <h2>{mission.aws ? 'AWS 아키텍처' : '네트워크 구성'}</h2>
                 <div className="canvas-tools">
                   <span><Cable size={15} /> 연결 {edges.length}</span>
-                  <span><Cpu size={15} /> 장비 {devices.length}</span>
-                  <span className={budget > mission.budget ? 'over' : ''}>예산 ${budget} / ${mission.budget}</span>
+                  <span><Cpu size={15} /> {mission.aws ? '노드' : '장비'} {devices.length}</span>
+                  {!mission.aws && <span className={budget > mission.budget ? 'over' : ''}>예산 ${budget} / ${mission.budget}</span>}
                   <button onClick={reset}><RotateCcw size={14} /> 초기화</button>
                 </div>
               </div>
@@ -1077,11 +1200,13 @@ export default function App() {
                     return (
                       <button key={x.type} className="palette-item" draggable onDragStart={(e) => e.dataTransfer.setData('type', x.type)} onClick={() => onPaletteClick(x.type)}>
                         <span className={`palette-icon ${x.tint}`}><Icon size={16} /></span>
-                        <span className="palette-copy"><b>{x.label}</b><small>${x.price}</small></span>
+                        <span className="palette-copy"><b>{x.label}</b><small>{mission.aws ? x.hint : `$${x.price}`}</small></span>
                       </button>
                     );
                   })}
-                  <div className="palette-help">장비를 클릭하거나 캔버스로 드래그하세요. 노드를 드래그해 위치를 옮기고, 포트를 연결하세요.</div>
+                  <div className="palette-help">{mission.aws
+                    ? '서비스를 배치한 뒤 출발 노드의 오른쪽 포트를 도착 노드의 왼쪽 포트에 연결하세요.'
+                    : '장비를 클릭하거나 캔버스로 드래그하세요. 노드를 드래그해 위치를 옮기고, 포트를 연결하세요.'}</div>
                 </div>
                 <div className="flow-area" ref={canvasRef} onDrop={onDrop} onDragOver={(e) => e.preventDefault()}>
                   <ReactFlow
@@ -1100,7 +1225,8 @@ export default function App() {
                     }}
                     onInit={(instance) => { flowRef.current = instance; }}
                     nodeTypes={nodeTypes}
-                    fitView
+                    fitView={!mission.aws}
+                    defaultViewport={mission.aws ? { x: 0, y: 0, zoom: 0.85 } : undefined}
                     deleteKeyCode={['Backspace', 'Delete']}
                     proOptions={{ hideAttribution: true }}
                   >
@@ -1112,34 +1238,45 @@ export default function App() {
             </section>
 
             <aside className="right-panel">
-              <div className="panel-heading"><span>장비 설정</span><small>{selectedDevice ? selectedDevice.name : '선택 안 됨'}</small></div>
+              <div className="panel-heading"><span>{mission.aws ? '서비스 설정' : '장비 설정'}</span><small>{selectedDevice ? selectedDevice.name : '선택 안 됨'}</small></div>
               {selectedDevice ? (
                 <div className="inspector">
                   <div className="inspector-device">
                     <div className={`node-icon ${selectedMeta?.tint ?? 'cyan'}`}>{selectedMeta ? <selectedMeta.icon size={18} /> : <Cpu size={18} />}</div>
                     <div><b>{selectedDevice.name}</b><small>{selectedMeta?.label}</small></div>
                   </div>
-                  {isEnd(selectedDevice.type) ? (
+                  {selectedDevice.type === 'aws-ec2' ? (
+                    <label>서브넷
+                      <select value={selectedDevice.placement ?? ''} onChange={(event) => updateDevice({
+                        placement: (event.target.value || undefined) as AwsPlacement | undefined,
+                      })}>
+                        <option value="">선택하세요</option>
+                        {Object.entries(awsPlacements).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                  ) : mission.aws ? (
+                    <p className="inspector-note">{selectedMeta?.hint}</p>
+                  ) : isEnd(selectedDevice.type) ? (
                     <>
-                      <label>IP 주소<input value={selectedDevice.ip} onChange={(e) => updateDevice('ip', e.target.value)} placeholder="예: 192.168.1.10" /></label>
-                      <label>서브넷 마스크<input value={selectedDevice.mask} onChange={(e) => updateDevice('mask', e.target.value)} placeholder="255.255.255.0" /></label>
-                      <label>기본 게이트웨이<input value={selectedDevice.gateway} onChange={(e) => updateDevice('gateway', e.target.value)} placeholder="예: 192.168.1.1" /></label>
-                      <label>DNS 서버<input value={selectedDevice.dns} onChange={(e) => updateDevice('dns', e.target.value)} placeholder="예: 10.0.0.53" /></label>
+                      <label>IP 주소<input value={selectedDevice.ip} onChange={(e) => updateDevice({ ip: e.target.value })} placeholder="예: 192.168.1.10" /></label>
+                      <label>서브넷 마스크<input value={selectedDevice.mask} onChange={(e) => updateDevice({ mask: e.target.value })} placeholder="255.255.255.0" /></label>
+                      <label>기본 게이트웨이<input value={selectedDevice.gateway} onChange={(e) => updateDevice({ gateway: e.target.value })} placeholder="예: 192.168.1.1" /></label>
+                      <label>DNS 서버<input value={selectedDevice.dns} onChange={(e) => updateDevice({ dns: e.target.value })} placeholder="예: 10.0.0.53" /></label>
                     </>
                   ) : (
                     <p className="inspector-note">{labelOf(selectedDevice.type)}은(는) 네트워크 연결 장비입니다. 이 실습에서는 IP를 직접 설정하지 않습니다.</p>
                   )}
                   <div className="inspector-actions">
-                    <button className="delete-button" onClick={deleteSelected}>장비 삭제</button>
+                    <button className="delete-button" onClick={deleteSelected}>{mission.aws ? '서비스 삭제' : '장비 삭제'}</button>
                   </div>
                 </div>
               ) : (
-                <div className="empty-inspector">캔버스에서 장비를 선택하면 설정을 편집할 수 있습니다.</div>
+                <div className="empty-inspector">{mission.aws ? '캔버스에서 서비스를 선택하세요.' : '캔버스에서 장비를 선택하면 설정을 편집할 수 있습니다.'}</div>
               )}
 
               <div className="submit-box">
                 <div className="panel-heading"><span>제출</span><small>시뮬레이션 채점</small></div>
-                <p className="submit-copy">구성이 끝나면 제출하세요. 서버는 연결, 주소, 예산 조건을 검사합니다.</p>
+                <p className="submit-copy">{mission.aws ? '배치 위치와 연결 방향을 검사합니다.' : '구성이 끝나면 제출하세요. 서버는 연결, 주소, 예산 조건을 검사합니다.'}</p>
                 <div className="submit-actions">
                   <button className="simulate" onClick={simulate} disabled={running}><Play size={15} fill="currentColor" />{running ? '채점 중...' : '제출 / 채점'}</button>
                   {nextMission && <a className="secondary" href={`#problem-${nextMission.id}`}>다음 문제 <ChevronRight size={14} /></a>}
