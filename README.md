@@ -50,6 +50,10 @@ docker run --rm -p 8080:80 netops
 
 브라우저에서 `http://localhost:8080`으로 접속합니다.
 
+## 공개 전 점검
+
+배포 전에 [공개 전 점검표](docs/pre-release-checklist.md)를 사용해 기능과 공개 주소를 확인합니다. 점검 방법, 통과 조건, 최근 확인 결과가 포함되어 있습니다.
+
 ## Stack
 
 - React
